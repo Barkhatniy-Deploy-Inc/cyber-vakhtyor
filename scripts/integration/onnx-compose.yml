@@ -1,0 +1,9 @@
+services:
+  ml-inference:
+    volumes:
+      - type: bind
+        source: ./services/ml-inference/synthetic.onnx
+        target: /models/synthetic.onnx
+        read_only: true
+        bind:
+          create_host_path: false

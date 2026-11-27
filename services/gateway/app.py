@@ -1,11 +1,20 @@
 import asyncio
+import json
+import logging
 import os
+import time
 from typing import Optional, Protocol
 
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Histogram,
+    generate_latest,
+)
 from pydantic import BaseModel
 from redis.asyncio import Redis
 
@@ -25,6 +34,67 @@ class Cache(Protocol):
 
 
 app = FastAPI(title="Gateway")
+registry = CollectorRegistry()
+requests_total = Counter(
+    "gateway_http_requests_total",
+    "Gateway HTTP requests",
+    ("method", "route", "status"),
+    registry=registry,
+)
+request_duration = Histogram(
+    "gateway_http_request_duration_seconds",
+    "Gateway HTTP request duration",
+    ("method", "route", "status"),
+    registry=registry,
+)
+dependency_checks = Counter(
+    "gateway_dependency_checks_total",
+    "Completed dependency checks by result",
+    ("dependency", "result"),
+    registry=registry,
+)
+for dependency in ("redis", "ml_inference"):
+    for result in ("success", "failure"):
+        dependency_checks.labels(dependency=dependency, result=result)
+
+logger = logging.getLogger("gateway.observability")
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+SAFE_ROUTES = frozenset(("/health", "/ready", "/metrics", "/v1/chat/completions"))
+SAFE_METHODS = frozenset(("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"))
+
+
+@app.middleware("http")
+async def observe_request(request, call_next):
+    start = time.monotonic()
+    method = request.method if request.method in SAFE_METHODS else "OTHER"
+    # Fixed route allowlist avoids exposing untrusted paths, including 404s.
+    route = request.url.path if request.url.path in SAFE_ROUTES else "unmatched"
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    except Exception:  # noqa: BLE001 - do not leak exception details to server logs
+        return Response(status_code=500)
+    finally:
+        duration = time.monotonic() - start
+        labels = {"method": method, "route": route, "status": str(status)}
+        requests_total.labels(**labels).inc()
+        request_duration.labels(**labels).observe(duration)
+        logger.info(
+            json.dumps(
+                {
+                    "event": "http_request",
+                    **labels,
+                    "status": status,
+                    "duration_seconds": duration,
+                }
+            )
+        )
 
 
 class ChatMessage(BaseModel):
@@ -72,15 +142,22 @@ async def health():
 
 @app.get("/ready")
 async def ready():
-    try:
-        checks = await asyncio.wait_for(
-            asyncio.gather(check_redis(), check_ml(), return_exceptions=True),
-            timeout=INTERNAL_TIMEOUT_SECONDS,
-        )
-        if any(result is not True for result in checks):
-            raise HTTPException(status_code=503, detail="Dependencies unavailable")
-    except asyncio.TimeoutError as exc:  # noqa: UP041 - Python 3.9 compatibility
-        raise HTTPException(status_code=503, detail="Dependencies timed out") from exc
+    async def probe(name, check):
+        try:
+            result = await asyncio.wait_for(check(), timeout=INTERNAL_TIMEOUT_SECONDS)
+            healthy = result is True
+        except Exception:  # noqa: BLE001 - dependency failures must fail readiness closed
+            healthy = False
+        dependency_checks.labels(
+            dependency=name, result="success" if healthy else "failure"
+        ).inc()
+        return healthy
+
+    checks = await asyncio.gather(
+        probe("redis", check_redis), probe("ml_inference", check_ml)
+    )
+    if not all(checks):
+        raise HTTPException(status_code=503, detail="Dependencies unavailable")
     return {"status": "ready"}
 
 
@@ -94,5 +171,6 @@ async def chat(request: ChatRequest):
 @app.get("/metrics")
 async def metrics():
     return Response(
-        content=generate_latest(), headers={"Content-Type": CONTENT_TYPE_LATEST}
+        content=generate_latest() + generate_latest(registry),
+        headers={"Content-Type": CONTENT_TYPE_LATEST},
     )

@@ -1,0 +1,77 @@
+rule_files:
+  - ../../infrastructure/observability/alerts.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'up{job="gateway",instance="gateway:8000"}'
+        values: '0+0x10'
+      - series: 'gateway_dependency_checks_total{job="gateway",dependency="redis",result="failure"}'
+        values: '0+1x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GatewayScrapeFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: gateway
+              instance: gateway:8000
+            exp_annotations:
+              summary: Gateway metrics scrape failed
+      - eval_time: 6m
+        alertname: GatewayDependencyFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Gateway dependency checks failing
+  - interval: 1m
+    input_series:
+      - series: 'gateway_http_request_duration_seconds_bucket{job="gateway",route="/v1/chat/completions",le="1"}'
+        values: '0+1x15'
+      - series: 'gateway_http_request_duration_seconds_bucket{job="gateway",route="/v1/chat/completions",le="2.5"}'
+        values: '0+10x15'
+      - series: 'gateway_http_request_duration_seconds_bucket{job="gateway",route="/v1/chat/completions",le="+Inf"}'
+        values: '0+10x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: GatewayHighLatency
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Gateway request latency elevated
+  - interval: 1m
+    input_series:
+      - series: 'gateway_http_requests_total{job="gateway",route="/v1/chat/completions",status="500"}'
+        values: '0+12x15'
+      - series: 'process_resident_memory_bytes{job="gateway",instance="gateway:8000"}'
+        values: '450000000+0x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: GatewayHighServerErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Gateway server errors elevated
+      - eval_time: 11m
+        alertname: GatewayMemoryHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: gateway
+              instance: gateway:8000
+            exp_annotations:
+              summary: Gateway process memory elevated
+  - interval: 1m
+    input_series:
+      - series: 'up{job="gateway",instance="gateway:8000"}'
+        values: '1+0x10'
+      - series: 'gateway_dependency_checks_total{job="gateway",dependency="redis",result="failure"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GatewayScrapeFailed
+      - eval_time: 6m
+        alertname: GatewayDependencyFailures

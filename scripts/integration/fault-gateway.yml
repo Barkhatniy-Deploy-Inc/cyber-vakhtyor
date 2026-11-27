@@ -1,0 +1,4 @@
+services:
+  gateway:
+    environment:
+      ML_INFERENCE_URL: http://fault-ml:8001

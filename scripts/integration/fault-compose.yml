@@ -1,0 +1,35 @@
+services:
+  fault-ml:
+    build:
+      context: ./services/gateway
+    networks:
+      - backend
+    command:
+      - python
+      - -u
+      - -c
+      - |
+        import json, time
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        class Handler(BaseHTTPRequestHandler):
+            mode = 'ready'
+            count = 0
+            def log_message(self, *args): pass
+            def do_GET(self):
+                if self.path.startswith('/mode/'):
+                    Handler.mode = self.path.split('/')[-1]
+                    Handler.count = 0
+                    status, body = 200, b'{}'
+                elif self.path == '/state':
+                    status, body = 200, json.dumps({'count': Handler.count}).encode()
+                else:
+                    Handler.count += 1
+                    mode = Handler.mode
+                    if mode == 'timeout': time.sleep(5)
+                    status = 500 if mode == 'http' else 200
+                    body = b'not-json' if mode == 'json' else b'{"status":"ready"}'
+                self.send_response(status)
+                self.end_headers()
+                try: self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError): pass
+        ThreadingHTTPServer(('0.0.0.0', 8001), Handler).serve_forever()

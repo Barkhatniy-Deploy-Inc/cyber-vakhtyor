@@ -1,0 +1,38 @@
+groups:
+  - name: gateway
+    rules:
+      - alert: GatewayScrapeFailed
+        expr: up{job="gateway"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Gateway metrics scrape failed
+      - alert: GatewayDependencyFailures
+        expr: sum(rate(gateway_dependency_checks_total{job="gateway",result="failure"}[5m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Gateway dependency checks failing
+      - alert: GatewayHighServerErrors
+        expr: sum(rate(gateway_http_requests_total{job="gateway",route!="/ready",status=~"5.."}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Gateway server errors elevated
+      - alert: GatewayHighLatency
+        expr: histogram_quantile(0.95, sum by (le) (rate(gateway_http_request_duration_seconds_bucket{job="gateway",route!~"/metrics|/ready|/health"}[5m]))) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Gateway request latency elevated
+      - alert: GatewayMemoryHigh
+        expr: process_resident_memory_bytes{job="gateway"} > 400 * 1024 * 1024
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Gateway process memory elevated

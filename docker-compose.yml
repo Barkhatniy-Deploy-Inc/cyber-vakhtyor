@@ -1,6 +1,13 @@
 x-common: &common
   init: true
   restart: unless-stopped
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /tmp
   logging:
     driver: json-file
     options:
@@ -12,7 +19,15 @@ x-common: &common
 services:
   redis:
     <<: *common
-    image: redis:7.4-alpine
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        RUN apk upgrade --no-cache
+    user: redis
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
@@ -24,8 +39,14 @@ services:
 
   ml-inference:
     <<: *common
+    mem_limit: 1g
+    cpus: 2.0
+    pids_limit: 256
     build:
       context: ./services/ml-inference
+    environment:
+      ML_INFERENCE_MODE: "${ML_INFERENCE_MODE:-mock}"
+      ONNX_MODEL_PATH: "${ONNX_MODEL_PATH:-/app/synthetic.onnx}"
     expose:
       - "8001"
     healthcheck:
@@ -37,6 +58,9 @@ services:
 
   gateway:
     <<: *common
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
     build:
       context: ./services/gateway
     ports:
@@ -57,15 +81,40 @@ services:
       retries: 5
       start_period: 10s
 
+  prometheus:
+    <<: *common
+    image: prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3
+    profiles: ["observability"]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+    volumes:
+      - ./infrastructure/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+
   ngrok:
     <<: *common
-    image: ngrok/ngrok:3-alpine
+    image: ngrok/ngrok:3-alpine@sha256:a51a7637a70be573615b01852af0419c4ab9dc857601b3d61ea2a082be3ec0d3
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
     profiles: ["tunnel"]
-    command: ["http", "gateway:8000", "--log", "stdout", "--config", "/etc/ngrok.yml"]
+    entrypoint: ["/bin/sh", "/etc/ngrok/entrypoint.sh"]
     environment:
       NGROK_AUTHTOKEN: "${NGROK_AUTHTOKEN:-}"
+      NGROK_BASIC_AUTH_USER: "${NGROK_BASIC_AUTH_USER:-}"
+      NGROK_BASIC_AUTH_PASSWORD: "${NGROK_BASIC_AUTH_PASSWORD:-}"
     volumes:
       - ./infrastructure/ngrok/ngrok.yml:/etc/ngrok.yml:ro
+      - ./infrastructure/ngrok/entrypoint.sh:/etc/ngrok/entrypoint.sh:ro
+    tmpfs:
+      - /tmp
     depends_on:
       gateway:
         condition: service_healthy
@@ -76,3 +125,4 @@ networks:
 
 volumes:
   redis-data:
+  prometheus-data:
