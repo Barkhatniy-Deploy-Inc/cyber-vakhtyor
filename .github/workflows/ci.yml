@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Initialize dependencies
+        run: python -m pip install -r services/requirements-test.txt
+      - name: Lint
+        run: make lint
+      - name: Check formatting
+        run: make check
+      - name: Tests
+        run: make test
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose configuration
+        run: docker compose config --quiet
+      - name: Build images
+        run: make build
+      - name: Start services
+        run: docker compose up -d --wait
+      - name: Smoke test
+        run: make smoke
+      - name: Stop containers
+        if: always()
+        run: make down
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pip-audit
+      - name: Audit gateway dependencies
+        run: pip-audit -r services/gateway/requirements.txt
+      - name: Audit ML inference dependencies
+        run: pip-audit -r services/ml-inference/requirements.txt
+
+  secrets-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan repository history with Gitleaks
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" zricethezav/gitleaks:v8.24.2 git /repo --exit-code 1
