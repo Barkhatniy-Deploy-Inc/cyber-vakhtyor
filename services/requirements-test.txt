@@ -1,0 +1,5 @@
+-r gateway/requirements.txt
+-r ml-inference/requirements.txt
+pytest==8.4.2
+pytest-asyncio==1.2.0
+ruff==0.17.6

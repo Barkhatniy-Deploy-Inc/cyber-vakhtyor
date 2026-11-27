@@ -1,0 +1,78 @@
+x-common: &common
+  init: true
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+  networks:
+    - backend
+
+services:
+  redis:
+    <<: *common
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ml-inference:
+    <<: *common
+    build:
+      context: ./services/ml-inference
+    expose:
+      - "8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  gateway:
+    <<: *common
+    build:
+      context: ./services/gateway
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8000}:8000"
+    environment:
+      REDIS_URL: "${REDIS_URL:-redis://redis:6379/0}"
+      ML_INFERENCE_URL: "${ML_INFERENCE_URL:-http://ml-inference:8001}"
+      INTERNAL_TIMEOUT_SECONDS: "${INTERNAL_TIMEOUT_SECONDS:-2}"
+    depends_on:
+      redis:
+        condition: service_healthy
+      ml-inference:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  ngrok:
+    <<: *common
+    image: ngrok/ngrok:3-alpine
+    profiles: ["tunnel"]
+    command: ["http", "gateway:8000", "--log", "stdout", "--config", "/etc/ngrok.yml"]
+    environment:
+      NGROK_AUTHTOKEN: "${NGROK_AUTHTOKEN:-}"
+    volumes:
+      - ./infrastructure/ngrok/ngrok.yml:/etc/ngrok.yml:ro
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+networks:
+  backend:
+    driver: bridge
+
+volumes:
+  redis-data:
