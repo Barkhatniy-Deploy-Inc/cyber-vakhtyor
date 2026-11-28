@@ -107,6 +107,19 @@ services:
       - ./infrastructure/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus-data:/prometheus
 
+  frontend:
+    init: true
+    restart: unless-stopped
+    build:
+      context: ./frontend
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/ || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   tunnel-proxy:
     <<: *common
     profiles: ["tunnel"]
@@ -117,6 +130,8 @@ services:
     pids_limit: 128
     depends_on:
       gateway:
+        condition: service_healthy
+      frontend:
         condition: service_healthy
 
   tailscale:

@@ -8,6 +8,11 @@ import proxy
 
 
 class Upstream(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(self.path.encode())
+
     def do_POST(self):
         self.server.received = (self.path, self.headers, self.rfile.read(int(self.headers['Content-Length'])))
         self.send_response(201)
@@ -27,6 +32,7 @@ class ProxyTest(unittest.TestCase):
         cls.upstream = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
         cls.server = proxy.ProxyServer(('127.0.0.1', 0), proxy.ProxyHandler)
         cls.server.upstream = ('127.0.0.1', cls.upstream.server_port)
+        cls.server.frontend = ('127.0.0.1', cls.upstream.server_port)
         for server in (cls.upstream, cls.server):
             threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -52,6 +58,12 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual((path, sent_body), ('/v1/chat/completions', b'payload'))
         self.assertEqual(sent_headers['Authorization'], 'Bearer token')
         self.assertNotIn('X-Strip', sent_headers)
+
+    def test_frontend_and_docs_are_available_but_metrics_are_not(self):
+        for path in ('/', '/assets/app.js', '/docs', '/openapi.json'):
+            with self.subTest(path=path):
+                self.assertEqual(self.request('GET', path)[0], 200)
+        self.assertEqual(self.request('GET', '/metrics')[0], 404)
 
     def test_rejects_paths_and_methods(self):
         for path in ('//v1/chat/completions', '/v1/chat/completions?', '/v1/chat/completions?x=1', '/v1/chat/completions/', '/v1/chat/%63ompletions', '/v1/../v1/chat/completions', 'http://gateway:8000/v1/chat/completions'):

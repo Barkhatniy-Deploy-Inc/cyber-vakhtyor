@@ -21,6 +21,7 @@ def filtered_headers(headers):
 class ProxyServer(ThreadingHTTPServer):
     daemon_threads = True
     upstream = ('gateway', 8000)
+    frontend = ('frontend', 80)
 
     def handle_error(self, request, client_address):
         # Never print request contents or credentials in a traceback.
@@ -54,6 +55,19 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self.reject(417)
         return False
 
+    def do_GET(self):
+        parts = self.raw_requestline.rstrip(b'\r\n').split(b' ')
+        if len(parts) != 3 or parts[0] != b'GET':
+            return self.reject(404)
+        path = parts[1]
+        if path in (b'/docs', b'/openapi.json'):
+            upstream = self.server.upstream
+        elif path == b'/' or (path.startswith(b'/assets/') and b'..' not in path and b'%' not in path and b'?' not in path):
+            upstream = self.server.frontend
+        else:
+            return self.reject(404)
+        self.forward('GET', path.decode('ascii'), upstream, None)
+
     def do_POST(self):
         # BaseHTTPRequestHandler normalizes leading // in self.path. Check the
         # actual request-target bytes instead, before any URL parsing.
@@ -76,15 +90,19 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if len(body) != length:
             return self.reject(400)
 
-        connection = http.client.HTTPConnection(*self.server.upstream, timeout=TIMEOUT)
+        self.forward('POST', PATH.decode('ascii'), self.server.upstream, body)
+
+    def forward(self, method, path, upstream, body):
+        connection = http.client.HTTPConnection(*upstream, timeout=TIMEOUT)
         started = False
         try:
-            connection.putrequest('POST', PATH.decode('ascii'), skip_host=True, skip_accept_encoding=True)
+            connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
             for key, value in filtered_headers(self.headers):
                 if key.lower() not in ('host', 'content-length'):
                     connection.putheader(key, value)
-            connection.putheader('Host', '%s:%s' % self.server.upstream)
-            connection.putheader('Content-Length', str(length))
+            connection.putheader('Host', '%s:%s' % upstream)
+            if body is not None:
+                connection.putheader('Content-Length', str(len(body)))
             connection.endheaders(body)
             response = connection.getresponse()
             self.send_response_only(response.status)

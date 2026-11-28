@@ -4,7 +4,7 @@ import "./style.css";
 
 type Message = { role: "user" | "assistant"; content: string };
 
-const gateway = import.meta.env.VITE_GATEWAY_URL ?? "http://127.0.0.1:8000";
+const gateway = import.meta.env.VITE_GATEWAY_URL ?? "";
 
 async function sendChat(messages: Message[]): Promise<string> {
   const response = await fetch(`${gateway}/v1/chat/completions`, {
