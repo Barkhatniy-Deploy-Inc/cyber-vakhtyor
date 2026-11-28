@@ -16,8 +16,8 @@ afterEach(() => {
 });
 
 function send(content: string) {
-  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: content } });
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Сообщение" }), { target: { value: content } });
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
 }
 
 function reply(content: string, mock = false) {
@@ -55,7 +55,7 @@ test("sends turns to the Gateway with only the chat payload and renders the repl
 test("rejects empty and whitespace-only submissions", () => {
   send("");
   send("   ");
-  const button = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "Отправить" });
   expect(button.disabled).toBe(true);
   fireEvent.submit(button.form!);
   expect(fetchChat).not.toHaveBeenCalled();
@@ -67,8 +67,8 @@ test("shows a loading status and disables sending until the reply arrives", asyn
 
   send("Are you there?");
 
-  expect(screen.getByRole("status").textContent).toContain("Waiting for the Gateway");
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(true);
+  expect(screen.getByRole("status").textContent).toContain("Ждём ответ от Gateway");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Отправить" }).disabled).toBe(true);
   expect(screen.getByText("Are you there?")).toBeTruthy();
 
   resolveRequest(reply("Yes"));
@@ -81,9 +81,9 @@ test("shows network errors and restores the message for retry", async () => {
   fetchChat.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(reply("Recovered"));
   send("Try this message");
 
-  expect((await screen.findByRole("alert")).textContent).toContain("Could not reach the Gateway");
+  expect((await screen.findByRole("alert")).textContent).toContain("Не удалось связаться с Gateway");
   expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("Try this message");
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
 
   expect(await screen.findByText("Recovered")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
@@ -99,7 +99,7 @@ test("shows the Gateway's upstream error without rendering an assistant reply", 
   send("A question");
 
   expect((await screen.findByRole("alert")).textContent).toBe("Upstream LLM request timed out");
-  expect(screen.queryByText(/^Assistant/)).toBeNull();
+  expect(screen.queryByRole("log")).toBeNull();
   expect(screen.queryByRole("status")).toBeNull();
 });
 
@@ -108,15 +108,45 @@ test("shows an error for a response without chat content", async () => {
 
   send("A question");
 
-  expect((await screen.findByRole("alert")).textContent).toBe("The Gateway returned no chat reply.");
+  expect((await screen.findByRole("alert")).textContent).toBe("Gateway не вернул ответ.");
 });
 
 test("labels a mock reply as part of the demo", async () => {
   fetchChat.mockResolvedValueOnce(reply("Mock answer", true));
 
+  expect(screen.getByText(/Mock-ответы предназначены только для демонстрации/)).toBeTruthy();
   send("Demo question");
 
   expect(await screen.findByText("Mock answer")).toBeTruthy();
-  expect(screen.getByText("Assistant (mock):")).toBeTruthy();
-  expect(screen.getByText(/Mock replies are for demonstration only/)).toBeTruthy();
+  expect(screen.getByText("Nyan.chat (mock)")).toBeTruthy();
+});
+
+test("puts a suggestion in the composer for editing and puts the cursor in the field", () => {
+  fireEvent.click(screen.getByRole("button", { name: "Дай идеи" }));
+  const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Сообщение" });
+  expect(input.value).toBe("Дай идеи для ");
+  expect(document.activeElement).toBe(input);
+  expect(fetchChat).not.toHaveBeenCalled();
+});
+
+test("keeps attachments on failure and includes their text through the existing Gateway endpoint", async () => {
+  const file = new File(["Sample content"], "notes.txt", { type: "text/plain" });
+  Object.defineProperty(file, "text", { value: async () => "Sample content" });
+  const picker = document.querySelector<HTMLInputElement>("input[type=file]")!;
+  fireEvent.change(picker, { target: { files: [file] } });
+  expect(screen.getByRole("button", { name: "Убрать файл notes.txt" })).toBeTruthy();
+  fetchChat.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(reply("Recovered"));
+
+  send("Сделай обзор");
+  await screen.findByRole("alert");
+  expect(screen.getByRole("button", { name: "Убрать файл notes.txt" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await screen.findByText("Recovered");
+  const [url, options] = fetchChat.mock.calls[1];
+  expect(url).toBe("/v1/chat/completions");
+  expect(JSON.parse(String(options?.body))).toEqual({
+    messages: [{ role: "user", content: "Сделай обзор\n\nФайл: notes.txt\nSample content" }],
+  });
+  expect(screen.queryByRole("button", { name: "Убрать файл notes.txt" })).toBeNull();
 });
