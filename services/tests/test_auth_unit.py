@@ -60,6 +60,34 @@ async def test_chat_rejects_request_without_api_key():
 
 
 @pytest.mark.asyncio
+async def test_profile_reports_auth_mode_and_verified_key_identity():
+    settings = make_settings(auth_mode="api_key", auth_api_keys=f"{VALID_KEY}:employee")
+    async with app_with_lifespan(settings) as app, client(app) as c:
+        anonymous = await c.get("/v1/profile")
+        rejected = await c.get("/v1/profile", headers={"X-API-Key": "invalid"})
+        signed_in = await c.get(
+            "/v1/profile", headers={"X-API-Key": VALID_KEY, "X-User-Group": "admin"}
+        )
+    assert anonymous.json() == {"auth_required": True, "profile": None}
+    assert rejected.status_code == 401
+    assert signed_in.status_code == 200
+    assert signed_in.headers["Cache-Control"] == "no-store"
+    assert signed_in.json()["profile"]["user_group"] == "employee"
+    assert signed_in.json()["profile"]["policy_group"] == "guest"
+    assert len(signed_in.json()["profile"]["key_id"]) == 16
+    assert VALID_KEY not in signed_in.text
+
+
+@pytest.mark.asyncio
+async def test_profile_does_not_authenticate_keys_in_guest_mode():
+    settings = make_settings(auth_mode="off", auth_api_keys=f"{VALID_KEY}:employee")
+    async with app_with_lifespan(settings) as app, client(app) as c:
+        response = await c.get("/v1/profile", headers={"X-API-Key": VALID_KEY})
+    assert response.status_code == 200
+    assert response.json() == {"auth_required": False, "profile": None}
+
+
+@pytest.mark.asyncio
 async def test_chat_rejects_unknown_api_key_before_upstream():
     settings = make_settings(auth_mode="api_key", auth_api_keys=f"{VALID_KEY}:employee")
     async with app_with_lifespan(settings) as app, client(app) as c:

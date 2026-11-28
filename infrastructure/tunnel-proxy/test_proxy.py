@@ -65,6 +65,13 @@ class ProxyTest(unittest.TestCase):
                 self.assertEqual(self.request('GET', path)[0], 200)
         self.assertEqual(self.request('GET', '/metrics')[0], 404)
 
+    def test_profile_is_reachable_but_admin_routes_stay_private(self):
+        self.assertEqual(self.request('GET', '/v1/profile')[0], 200)
+        self.assertEqual(self.request('GET', '/v1/profile?key=example')[0], 404)
+        self.assertEqual(self.request('GET', '/v1/admin/policies')[0], 404)
+        self.assertEqual(self.request('GET', '/v1/admin/audit?limit=5')[0], 404)
+        self.assertEqual(self.request('PUT', '/v1/admin/policies/guest', b'{}')[0], 404)
+
     def test_rejects_paths_and_methods(self):
         for path in ('//v1/chat/completions', '/v1/chat/completions?', '/v1/chat/completions?x=1', '/v1/chat/completions/', '/v1/chat/%63ompletions', '/v1/../v1/chat/completions', 'http://gateway:8000/v1/chat/completions'):
             with self.subTest(path=path):

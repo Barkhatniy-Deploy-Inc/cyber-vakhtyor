@@ -60,7 +60,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if len(parts) != 3 or parts[0] != b'GET':
             return self.reject(404)
         path = parts[1]
-        if path in (b'/docs', b'/openapi.json'):
+        if path in (b'/docs', b'/openapi.json', b'/v1/profile'):
             upstream = self.server.upstream
         elif path == b'/' or (path.startswith(b'/assets/') and b'..' not in path and b'%' not in path and b'?' not in path):
             upstream = self.server.frontend

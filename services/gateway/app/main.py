@@ -53,6 +53,7 @@ SAFE_ROUTES = frozenset(
         "/ready",
         "/metrics",
         "/v1/chat/completions",
+        "/v1/profile",
         "/v1/admin/policies",
         "/v1/admin/audit",
         "/v1/admin/cache",
