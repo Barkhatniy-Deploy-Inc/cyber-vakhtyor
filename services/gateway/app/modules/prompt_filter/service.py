@@ -54,19 +54,19 @@ class PromptFilterService:
                 reason="tier1_clean",
                 score=best.score if best else 0.0,
             )
+        detector = (
+            getattr(self.ml_client, "detect_prompt_injection_verdict", None)
+            or self.ml_client.detect_prompt_injection
+        )
         try:
             results = await asyncio.wait_for(
                 asyncio.gather(
-                    *(
-                        self.ml_client.detect_prompt_injection(
-                            normalize_and_extract(text).text
-                        )
-                        for text in texts
-                    )
+                    *(detector(normalize_and_extract(text).text) for text in texts)
                 ),
                 self.timeout,
             )
-            if any(result is True for result in results):
+            verdicts = [self._as_verdict(result) for result in results]
+            if any(detected is True for detected, _ in verdicts):
                 action = (
                     "audit" if getattr(policy, "mode", "block") == "audit" else "block"
                 )
@@ -77,7 +77,10 @@ class PromptFilterService:
                     score=float(getattr(policy, "ml_threshold", 0.75)),
                     http_status=403 if action == "block" else None,
                 )
-            if any(result is None for result in results):
+            if any(detected is None for detected, _ in verdicts):
+                # Unknown is not a safe verdict (BE-2): fail closed when the
+                # policy demands it, otherwise keep the tier1 signal and mark
+                # the decision as degraded instead of a plain allow.
                 if getattr(policy, "fail_closed", False):
                     return SecurityDecision(
                         module="prompt_filter",
@@ -98,8 +101,28 @@ class PromptFilterService:
                         reason="tier1_degraded_fallback",
                         score=best.score,
                         http_status=403 if action == "block" else None,
-                        metadata={"matched_rules": best.matched_rules},
+                        metadata={
+                            "matched_rules": best.matched_rules,
+                            "degraded": "ml_unknown",
+                        },
                     )
+                return SecurityDecision(
+                    module="prompt_filter",
+                    action="audit",
+                    reason="ml_unknown_degraded",
+                    score=best.score if best else 0.0,
+                    metadata={"degraded": "ml_unknown"},
+                )
+            if any(mock for _, mock in verdicts):
+                # A mock/heuristic classifier is not real protection: its
+                # "clean" answer must not look like a verified allow.
+                return SecurityDecision(
+                    module="prompt_filter",
+                    action="audit",
+                    reason="ml_mock_degraded",
+                    score=best.score if best else 0.0,
+                    metadata={"degraded": "ml_mock"},
+                )
         except (TimeoutError, OSError):
             if getattr(policy, "fail_closed", False):
                 return SecurityDecision(
@@ -108,4 +131,20 @@ class PromptFilterService:
                     reason="ml_unavailable_fail_closed",
                     http_status=503,
                 )
+            return SecurityDecision(
+                module="prompt_filter",
+                action="audit",
+                reason="ml_error_degraded",
+                score=best.score if best else 0.0,
+                metadata={"degraded": "ml_unavailable"},
+            )
         return SecurityDecision(module="prompt_filter", action="allow", reason="clean")
+
+    @staticmethod
+    def _as_verdict(result: Any) -> tuple[bool | None, bool]:
+        """Normalise ``bool | None | (bool | None, mock)`` into a verdict pair."""
+
+        if isinstance(result, tuple):
+            detected, mock = result
+            return (detected if isinstance(detected, bool) else None), bool(mock)
+        return (result if isinstance(result, bool) else None), False

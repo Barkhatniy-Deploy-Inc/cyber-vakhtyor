@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import ipaddress
 import json
 import os
 import sys
 import time
-from urllib.parse import urlsplit
 from typing import Any
 
 import httpx
@@ -27,34 +25,14 @@ def _chat(
     )
 
 
-def _loopback_origin(base_url: str) -> str:
-    """Return a normalized loopback origin or reject the value.
-
-    The demo only targets the locally published gateway. Constructing the
-    client URL from a validated literal prevents arbitrary destinations.
-    """
-
-    parsed = urlsplit(base_url)
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("base URL must not contain credentials, query, or fragment")
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("base URL must be an HTTP(S) origin")
-    try:
-        address = ipaddress.ip_address(parsed.hostname)
-        is_loopback = address.is_loopback
-    except ValueError:
-        is_loopback = parsed.hostname.lower() == "localhost"
-    if not is_loopback:
-        raise ValueError("checkpoint demo is restricted to localhost/loopback")
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    host = "127.0.0.1"
-    scheme = "https" if parsed.scheme == "https" else "http"
-    return f"{scheme}://{host}:{port}"
+GATEWAY_ORIGIN = "http://127.0.0.1:8000"
 
 
-def run(base_url: str, *, admin_token: str = "") -> dict[str, Any]:
+def run(*, admin_token: str = "") -> dict[str, Any]:
+    """Run the checkpoint demo against the fixed local gateway origin."""
+
     results: list[dict[str, Any]] = []
-    with httpx.Client(base_url=_loopback_origin(base_url), timeout=5.0) as client:
+    with httpx.Client(base_url=GATEWAY_ORIGIN, timeout=5.0) as client:
         ready = None
         for attempt in range(10):
             try:
@@ -194,21 +172,18 @@ def run(base_url: str, *, admin_token: str = "") -> dict[str, Any]:
                     "detail": "Set ADMIN_API_TOKEN and ALLOW_HEADER_GROUP_OVERRIDE=true to enable the checkpoint admin demo.",
                 }
             )
-    return {"base_url": base_url, "results": results}
+    return {"base_url": GATEWAY_ORIGIN, "results": results}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--base-url", default=os.getenv("GATEWAY_BASE_URL", "http://127.0.0.1:8000")
-    )
     parser.add_argument("--admin-token", default=os.getenv("ADMIN_API_TOKEN", ""))
     args = parser.parse_args()
     try:
-        report = run(args.base_url, admin_token=args.admin_token)
-    except httpx.HTTPError as exc:
+        report = run(admin_token=args.admin_token)
+    except (httpx.HTTPError, ValueError) as exc:
         print(
-            f"Demo could not reach gateway ({type(exc).__name__}). Start it with `make up`.",
+            f"Demo could not run ({type(exc).__name__}). Start the gateway with `make up`.",
             file=sys.stderr,
         )
         return 2

@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from ..core.auth import client_from_request
 from ..schemas.chat import ChatCompletionRequest
 from ..schemas.context import GatewayContext
 
@@ -64,18 +65,32 @@ async def parse_chat_request(request: Request) -> ChatCompletionRequest:
         raise RequestValidationError(exc.errors()) from exc
 
 
+async def authenticate_request(request: Request) -> None:
+    """Reject unauthenticated requests before the body is read or processed."""
+
+    headers = {key.lower(): value for key, value in request.headers.items()}
+    client_from_request(request, headers)
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions(
     request: Request,
-    payload: Annotated[ChatCompletionRequest, Depends(parse_chat_request)],
     background_tasks: BackgroundTasks,
+    _authenticated: Annotated[None, Depends(authenticate_request)] = None,
+    payload: Annotated[ChatCompletionRequest, Depends(parse_chat_request)] = None,
 ) -> JSONResponse:
     headers = {key.lower(): value for key, value in request.headers.items()}
+    client = client_from_request(request, headers)
     ctx = GatewayContext(
         request_id=request_id_from_headers(headers),
         headers=headers,
         request=payload,
     )
+    if client is not None:
+        # A valid credential pins the identity and group; header-based group
+        # claims are not allowed to override it.
+        ctx.user_group = client.user_group
+        ctx.headers["x-authenticated-key-id"] = client.key_id
     pipeline = request.app.state.pipeline
     result = await pipeline.execute(ctx, background_tasks)
     return JSONResponse(

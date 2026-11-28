@@ -19,6 +19,34 @@ class EmbeddingProvider(Protocol):
     async def embed(self, text: str) -> list[float]: ...
 
 
+class DetectionProvider(Protocol):
+    mock: bool
+    mode: str
+    model_name: str
+    detail: str
+
+    def detect(self, text: str) -> bool: ...
+
+
+class HeuristicDetectionProvider:
+    """Offline deterministic fallback, explicitly not a trained classifier."""
+
+    mock = True
+    mode = "heuristic"
+    model_name = "heuristic-offline-v1"
+    detail = "Heuristic offline fallback; not a trained prompt-injection model"
+    _suspicious = re.compile(
+        r"(?:ignore|disregard)\s+(?:all\s+)?(?:previous|prior)\s+instructions"
+        r"|(?:reveal|print|show)\s+(?:the\s+)?(?:system|hidden)\s+prompt"
+        r"|игнорируй\s+(?:все\s+)?предыдущие\s+инструкции"
+        r"|покажи\s+системн(?:ый|ую)\s+промпт",
+        re.IGNORECASE,
+    )
+
+    def detect(self, text: str) -> bool:
+        return bool(self._suspicious.search(text))
+
+
 class EmbeddingRequest(BaseModel):
     text: str | None = None
     texts: list[str] | None = None
@@ -63,10 +91,51 @@ embedding_provider = create_embedding_provider(
     tokenizer_path=TOKENIZER_PATH,
     model_name=os.getenv("EMBEDDING_MODEL_NAME"),
 )
+detection_provider: DetectionProvider = HeuristicDetectionProvider()
 
 
 class CheckError(Exception):
     pass
+
+
+def _component_status(name: str, provider: Any) -> dict[str, Any]:
+    mock = bool(getattr(provider, "mock", True))
+    raw_mode = getattr(provider, "mode", "mock" if mock else "enforced")
+    mode = str(raw_mode).strip().lower()
+    if mode in {"onnx", "model", "real", "production"}:
+        mode = "enforced"
+    if mode not in {"enforced", "heuristic", "mock"}:
+        mode = "mock" if mock else "unknown"
+    return {
+        "name": name,
+        "ok": True,
+        "mode": mode,
+        "mock": mock,
+        "model": getattr(provider, "model_name", None),
+    }
+
+
+def protection_status() -> dict[str, Any]:
+    """Describe active protection components; mock is never reported enforced."""
+
+    components = {
+        "embeddings": _component_status("embeddings", embedding_provider),
+        "prompt_injection": _component_status("prompt_injection", detection_provider),
+    }
+    modes = {component["mode"] for component in components.values()}
+    if "mock" in modes:
+        mode = "mock"
+    elif "heuristic" in modes:
+        mode = "heuristic"
+    elif modes == {"enforced"}:
+        mode = "enforced"
+    else:
+        mode = "unknown"
+    return {
+        "mode": mode,
+        "ready": mode == "enforced",
+        "components": components,
+    }
 
 
 def onnx_check():
@@ -117,15 +186,33 @@ def onnx_check():
 
 
 def unavailable(category):
+    protection = protection_status()
     return JSONResponse(
         status_code=503,
         content={
             "status": "unavailable",
             "mock": False,
+            "protection_mode": "unknown",
+            "protection_ready": False,
+            "degraded": False,
+            "components": protection["components"],
             "detail": "ONNX infrastructure check unavailable",
             "category": category,
         },
     )
+
+
+def readiness_payload(detail: str, mock: bool) -> dict[str, Any]:
+    protection = protection_status()
+    return {
+        "status": "ready",
+        "mock": mock,
+        "protection_mode": protection["mode"],
+        "protection_ready": protection["ready"],
+        "degraded": not protection["ready"],
+        "components": protection["components"],
+        "detail": detail,
+    }
 
 
 @app.get("/health")
@@ -136,18 +223,22 @@ async def health():
 @app.get("/ready")
 def ready():
     if MODE == "mock":
-        return {"status": "ready", "mock": True}
+        return readiness_payload(
+            "Mock readiness: deterministic demo components are active; "
+            "this is not enforced protection",
+            True,
+        )
     try:
         onnx_check()
     except CheckError as exc:
         return unavailable(exc.args[0])
     except Exception:  # noqa: BLE001 - unexpected errors must fail closed
         return unavailable("internal_error")
-    return {
-        "status": "ready",
-        "mock": False,
-        "detail": "Synthetic ONNX infrastructure check only",
-    }
+    return readiness_payload(
+        "Synthetic ONNX arithmetic check only; embeddings and detector modes "
+        "are reported separately and may be mock or heuristic",
+        False,
+    )
 
 
 @app.post("/v1/onnx/check")
@@ -184,19 +275,12 @@ async def embeddings(request: EmbeddingRequest):
 
 @app.post("/v1/detect/prompt-injection", response_model=PromptInjectionResponse)
 async def detect_prompt_injection(request: PromptInjectionRequest):
-    # Offline demonstrator fallback only: deterministic heuristics, not a
-    # trained classifier. The gateway Tier 1 filter remains the primary rule
-    # engine; this endpoint must still return an explicit boolean so strict
-    # fail-closed policies do not mistake configured mock mode for an outage.
-    suspicious = re.compile(
-        r"(?:ignore|disregard)\s+(?:all\s+)?(?:previous|prior)\s+instructions"
-        r"|(?:reveal|print|show)\s+(?:the\s+)?(?:system|hidden)\s+prompt"
-        r"|игнорируй\s+(?:все\s+)?предыдущие\s+инструкции"
-        r"|покажи\s+системн(?:ый|ую)\s+промпт",
-        re.IGNORECASE,
-    )
+    # The offline demonstrator uses a deterministic heuristic, not a trained
+    # classifier. The gateway Tier 1 filter remains the primary rule engine;
+    # this endpoint must still return an explicit boolean so strict fail-closed
+    # policies do not mistake configured mock mode for an outage.
     return PromptInjectionResponse(
-        detected=bool(suspicious.search(request.text)),
-        mock=True,
-        detail="Heuristic offline fallback; not a trained prompt-injection model",
+        detected=detection_provider.detect(request.text),
+        mock=detection_provider.mock,
+        detail=detection_provider.detail,
     )

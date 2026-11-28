@@ -50,23 +50,45 @@ class URLVerifierService:
         decisions: list[SecurityDecision] = []
         for item in urls:
             verdict = verdicts.get(item.normalized, ThreatVerdict("unknown"))
-            if verdict.verdict != "malicious":
-                continue
-            decisions.append(
-                SecurityDecision(
-                    module="url_verifier",
-                    action="block"
-                    if action == "block"
-                    else "mask"
-                    if action == "redact"
-                    else "audit",
-                    reason=verdict.reason,
-                    metadata={"url_count": 1},
+            if verdict.verdict == "malicious":
+                decisions.append(
+                    SecurityDecision(
+                        module="url_verifier",
+                        action="block"
+                        if action == "block"
+                        else "mask"
+                        if action == "redact"
+                        else "audit",
+                        reason=verdict.reason,
+                        metadata={"url_count": 1},
+                    )
                 )
-            )
-            if action == "redact":
-                replacements.append(
-                    (item.start, item.end, f"[BLOCKED_MALICIOUS_URL: {verdict.reason}]")
+                if action == "redact":
+                    replacements.append(
+                        (
+                            item.start,
+                            item.end,
+                            f"[BLOCKED_MALICIOUS_URL: {verdict.reason}]",
+                        )
+                    )
+                continue
+            # Unknown, provider timeout, and mock reputation answers are not
+            # proof of safety: surface them as audit decisions (BE-2 contract)
+            # so a pass-through is never silently treated as a clean verdict.
+            if verdict.verdict != "safe" or verdict.reason == "mock_safe":
+                degraded = verdict.reason or verdict.verdict
+                reason = (
+                    "url_verdict_mock"
+                    if verdict.reason == "mock_safe"
+                    else f"url_verdict_{verdict.verdict}"
+                )
+                decisions.append(
+                    SecurityDecision(
+                        module="url_verifier",
+                        action="audit",
+                        reason=reason,
+                        metadata={"url_count": 1, "degraded": degraded},
+                    )
                 )
         for start, end, replacement in reversed(replacements):
             text = text[:start] + replacement + text[end:]

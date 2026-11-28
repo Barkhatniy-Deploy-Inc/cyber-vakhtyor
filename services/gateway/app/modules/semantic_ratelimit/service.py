@@ -135,14 +135,16 @@ class SemanticRateLimiterService:
         )
         if decision is not None:
             return decision
-        return self._allow(
-            "within_limits",
-            metadata={
-                "remaining": max(0, rpm_limit - state.rpm_count - 1),
-                "probe_score": probe_score,
-                "similar_count": similar_count,
-            },
-        )
+        within_metadata: dict[str, Any] = {
+            "remaining": max(0, rpm_limit - state.rpm_count - 1),
+            "probe_score": probe_score,
+            "similar_count": similar_count,
+        }
+        if anchor_matrix is None:
+            # Probe contour could not run: the allow is real for contours B/C
+            # but degraded for anchor probing, so mark it for the audit trail.
+            within_metadata["degraded"] = "anchor_unavailable"
+        return self._allow("within_limits", metadata=within_metadata)
 
     async def _anchor_matrix(self) -> np.ndarray | None:
         try:
