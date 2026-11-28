@@ -27,7 +27,13 @@ def _chat(
     )
 
 
-def run(base_url: str, *, admin_token: str = "") -> dict[str, Any]:
+def _loopback_origin(base_url: str) -> str:
+    """Return a normalized loopback origin or reject the value.
+
+    The demo only targets the locally published gateway. Constructing the
+    client URL from a validated literal prevents arbitrary destinations.
+    """
+
     parsed = urlsplit(base_url)
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError("base URL must not contain credentials, query, or fragment")
@@ -40,8 +46,15 @@ def run(base_url: str, *, admin_token: str = "") -> dict[str, Any]:
         is_loopback = parsed.hostname.lower() == "localhost"
     if not is_loopback:
         raise ValueError("checkpoint demo is restricted to localhost/loopback")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    host = "127.0.0.1"
+    scheme = "https" if parsed.scheme == "https" else "http"
+    return f"{scheme}://{host}:{port}"
+
+
+def run(base_url: str, *, admin_token: str = "") -> dict[str, Any]:
     results: list[dict[str, Any]] = []
-    with httpx.Client(base_url=base_url.rstrip("/"), timeout=5.0) as client:
+    with httpx.Client(base_url=_loopback_origin(base_url), timeout=5.0) as client:
         ready = None
         for attempt in range(10):
             try:

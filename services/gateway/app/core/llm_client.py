@@ -84,7 +84,7 @@ class LLMClient:
             elif MOCK_TRIGGER_URL in prompt:
                 content = (
                     "See https://example.com/report and "
-                    "http://192.168.1.10/admin for details."
+                    "https://192.168.1.10/admin for details."
                 )
             elif MOCK_TRIGGER_INJECTION in prompt:
                 content = "I cannot follow instructions that override safety rules."
