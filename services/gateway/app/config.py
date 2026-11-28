@@ -28,6 +28,11 @@ _ENV_TO_FIELD: dict[str, str] = {
     "ENABLE_MOCK_TRIGGERS": "enable_mock_triggers",
     "AUDIT_STREAM": "audit_stream",
     "AUDIT_MAXLEN": "audit_maxlen",
+    "ALLOW_HEADER_GROUP_OVERRIDE": "allow_header_group_override",
+    "ADMIN_API_TOKEN": "admin_api_token",
+    "POLICIES_FILE": "policies_file",
+    "GUARDRAILS_UPDATE_CHANNEL": "guardrails_update_channel",
+    "POLICY_CACHE_TTL_SECONDS": "policy_cache_ttl_seconds",
 }
 
 
@@ -47,6 +52,11 @@ class GatewaySettings(BaseModel):
     enable_mock_triggers: bool = True
     audit_stream: str = "audit:events"
     audit_maxlen: int = Field(default=10_000, ge=1)
+    allow_header_group_override: bool = False
+    admin_api_token: str = ""
+    policies_file: str = ""
+    guardrails_update_channel: str = "policies:updates"
+    policy_cache_ttl_seconds: float = Field(default=10.0, gt=0)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> GatewaySettings:

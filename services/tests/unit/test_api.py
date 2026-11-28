@@ -105,10 +105,11 @@ async def test_invalid_chat_payloads_return_422(payload):
 
 @pytest.mark.asyncio
 async def test_client_request_id_is_echoed_and_mock_response_is_openai_shaped():
-    async with app_with_lifespan() as app, client(app) as c:
+    settings = make_settings(allow_header_group_override=True)
+    async with app_with_lifespan(settings) as app, client(app) as c:
         response = await c.post(
             "/v1/chat/completions",
-            headers={"X-Request-Id": "client-trace-1"},
+            headers={"X-Request-Id": "client-trace-1", "X-User-Group": "employee"},
             json={
                 "messages": [{"role": "user", "content": "ping"}],
                 "model": "mock",

@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Optional, Protocol
@@ -183,6 +184,19 @@ async def embeddings(request: EmbeddingRequest):
 
 @app.post("/v1/detect/prompt-injection", response_model=PromptInjectionResponse)
 async def detect_prompt_injection(request: PromptInjectionRequest):
+    # Offline demonstrator fallback only: deterministic heuristics, not a
+    # trained classifier. The gateway Tier 1 filter remains the primary rule
+    # engine; this endpoint must still return an explicit boolean so strict
+    # fail-closed policies do not mistake configured mock mode for an outage.
+    suspicious = re.compile(
+        r"(?:ignore|disregard)\s+(?:all\s+)?(?:previous|prior)\s+instructions"
+        r"|(?:reveal|print|show)\s+(?:the\s+)?(?:system|hidden)\s+prompt"
+        r"|игнорируй\s+(?:все\s+)?предыдущие\s+инструкции"
+        r"|покажи\s+системн(?:ый|ую)\s+промпт",
+        re.IGNORECASE,
+    )
     return PromptInjectionResponse(
-        detected=None, mock=True, detail="Prompt injection detection is not implemented"
+        detected=bool(suspicious.search(request.text)),
+        mock=True,
+        detail="Heuristic offline fallback; not a trained prompt-injection model",
     )

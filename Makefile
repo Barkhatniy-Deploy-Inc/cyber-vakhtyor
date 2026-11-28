@@ -1,4 +1,4 @@
-.PHONY: init config build rebuild up down logs ps smoke tunnel tunnel-url test integration tunnel-test onnx-test lint format check security image-scan lock-check resource-test promtool
+.PHONY: init config build rebuild up down logs ps smoke demo tunnel tunnel-url test integration tunnel-test onnx-test lint format check security image-scan lock-check resource-test promtool
 
 PYTHON ?= python3
 
@@ -28,6 +28,9 @@ ps:
 
 smoke:
 	@./scripts/smoke.sh
+
+demo:
+	$(PYTHON) scripts/demo_showcase.py
 
 tunnel:
 	@./scripts/start-tunnel.sh

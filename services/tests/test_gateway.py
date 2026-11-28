@@ -8,10 +8,12 @@ from gateway_support import app_with_lifespan, client, make_services, make_setti
 
 @pytest.mark.asyncio
 async def test_gateway_health_chat_metrics():
-    async with app_with_lifespan() as app, client(app) as c:
+    settings = make_settings(allow_header_group_override=True)
+    async with app_with_lifespan(settings) as app, client(app) as c:
         assert (await c.get("/health")).status_code == 200
         response = await c.post(
             "/v1/chat/completions",
+            headers={"X-User-Group": "employee"},
             json={"messages": [{"role": "user", "content": "hi"}]},
         )
         assert response.status_code == 200

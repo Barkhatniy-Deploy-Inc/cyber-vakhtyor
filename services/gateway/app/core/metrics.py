@@ -66,12 +66,28 @@ class GatewayMetrics:
             ("reason",),
             registry=self.registry,
         )
-        self.pii_masked_total = Counter(
-            "gateway_pii_masked_total",
-            "PII and secret values masked by entity type",
-            ("entity_type",),
+        self.semantic_cache_requests_total = Counter(
+            "gateway_semantic_cache_requests_total",
+            "Semantic cache lookups by result",
+            ("result",),
             registry=self.registry,
         )
+        self.semantic_cache_saved_llm_calls_total = Counter(
+            "gateway_semantic_cache_saved_llm_calls_total",
+            "LLM calls avoided by semantic cache hits",
+            registry=self.registry,
+        )
+        try:
+            self.pii_masked_total = Counter(
+                "gateway_pii_masked_total",
+                "PII and secret values masked by entity type",
+                ("entity_type",),
+                registry=self.registry,
+            )
+        except ValueError:
+            self.pii_masked_total = self.registry._names_to_collectors[
+                "gateway_pii_masked_total"
+            ]
 
     def observe_http(
         self,

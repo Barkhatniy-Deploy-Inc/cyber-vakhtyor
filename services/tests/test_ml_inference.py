@@ -30,7 +30,9 @@ async def test_ml_mock_endpoints(ml):
                 assert len(embedding) == 312
                 assert sum(value * value for value in embedding) == pytest.approx(1.0)
             else:
-                assert response.json()["detected"] is None
+                assert response.json()["detected"] is False
+                assert response.json()["mock"] is True
+                assert "heuristic" in response.json()["detail"].lower()
             assert (await client.post(path, json={})).status_code == 422
 
 

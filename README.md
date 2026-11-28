@@ -70,6 +70,7 @@ Redis; данные сохраняются между перезапусками
 make init       # если файла .env ещё нет
 make up
 make smoke
+make demo
 ```
 
 Откройте интерактивную документацию FastAPI в браузере:
@@ -77,6 +78,12 @@ make smoke
 - **Swagger UI:** <http://127.0.0.1:8000/docs>
 - **ReDoc:** <http://127.0.0.1:8000/redoc>
 - **OpenAPI JSON:** <http://127.0.0.1:8000/openapi.json>
+
+Swagger содержит chat gateway, health/readiness/metrics, internal ML proxy
+(`POST /v1/embeddings`, `POST /v1/detect/prompt-injection`, `POST
+/v1/onnx/check`) и admin routes. ML service не публикует порт на host: эти
+ручки идут через Gateway и доступны внутри Docker-сети. Admin routes требуют
+`X-Admin-Token` и при пустом `ADMIN_API_TOKEN` отключены (`403`).
 
 Из Swagger выберите `POST /v1/chat/completions` → **Try it out**. Или проверьте
 базовые сценарии через `curl`:
@@ -102,6 +109,25 @@ curl -i http://127.0.0.1:8000/ready
 prompt injection блокируется с HTTP 403; URL на loopback/private IP в mock-ответе
 обезвреживается URL Verifier. Это демонстрация текущей эвристической реализации,
 а не независимое подтверждение качества детектора.
+
+#### Профили guest / employee / admin
+
+По умолчанию `ALLOW_HEADER_GROUP_OVERRIDE=false`: незнакомый клиент получает
+строгий профиль `guest`, а Admin API закрыт, если не задан token. Для локального
+checkpoint demo можно включить временный override и временный admin token в
+локальном `.env` (не коммитьте его):
+
+```dotenv
+ALLOW_HEADER_GROUP_OVERRIDE=true
+ADMIN_API_TOKEN=<временный-локальный-токен>
+```
+
+Пересоздайте только gateway: `docker compose up -d --force-recreate gateway`.
+В запросах можно указывать `X-User-Group: guest|employee|admin`; Swagger покажет
+`/v1/admin/policies`, `/v1/admin/audit` и `/v1/admin/cache`. Для hot reload
+используйте `PUT /v1/admin/policies/guest` с `X-Admin-Token`. После показа удалите
+временные значения и пересоздайте gateway: заголовочное назначение групп
+выключено по умолчанию, чтобы клиент не мог сам назначить себе `admin`.
 
 Для остановки используйте `make down`; именованный Redis volume сохраняется.
 Эта сборка — хакатонный прототип, не production-защита. Не отправляйте реальные

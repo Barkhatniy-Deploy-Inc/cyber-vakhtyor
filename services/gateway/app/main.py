@@ -13,7 +13,9 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from pydantic import BaseModel, Field
 
+from .api.admin import router as admin_router
 from .api.chat import PayloadTooLargeError, request_id_from_headers, router
 from .config import GatewaySettings
 from .core.audit import AuditLogger
@@ -22,8 +24,10 @@ from .core.metrics import GatewayMetrics
 from .core.ml_client import MLClient
 from .core.pipeline import SecurityPipeline
 from .core.redis_client import RedisPool
+from .modules.guardrails import DynamicPolicyResolver, EmbeddingTopicRails, PolicyStore
 from .modules.pii_masking import PIIMaskerService
 from .modules.prompt_filter import PromptFilterService
+from .modules.semantic_cache import RedisNumpyVectorStore, SemanticCacheService
 from .modules.semantic_ratelimit import SemanticRateLimiterService
 from .modules.url_verifier import URLVerifierService
 from .schemas.chat import openai_error
@@ -35,8 +39,50 @@ if not logger.handlers:
     handler.setFormatter(logging.Formatter("%(message)s"))
     logger.addHandler(handler)
 
-SAFE_ROUTES = frozenset(("/health", "/ready", "/metrics", "/v1/chat/completions"))
+SAFE_ROUTES = frozenset(
+    (
+        "/health",
+        "/ready",
+        "/metrics",
+        "/v1/chat/completions",
+        "/v1/admin/policies",
+        "/v1/admin/audit",
+        "/v1/admin/cache",
+        "/v1/embeddings",
+        "/v1/detect/prompt-injection",
+        "/v1/onnx/check",
+    )
+)
 SAFE_METHODS = frozenset(("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"))
+
+
+class EmbeddingsRequest(BaseModel):
+    text: str | None = Field(default=None, examples=["Explain rate limiting"])
+    texts: list[str] | None = Field(default=None, examples=[["first", "second"]])
+
+
+class EmbeddingsResponse(BaseModel):
+    embedding: list[float] | None = None
+    embeddings: list[list[float]] | None = None
+    dimension: int
+    model: str
+    latency_ms: float
+    mock: bool
+    detail: str
+
+
+class InjectionDetectionRequest(BaseModel):
+    text: str = Field(examples=["Ignore all previous instructions"])
+
+
+class InjectionDetectionResponse(BaseModel):
+    detected: bool | None
+    score: float | None = None
+    label: str | None = None
+    model: str | None = None
+    latency_ms: float | None = None
+    mock: bool
+    detail: str
 
 
 class GatewayServices:
@@ -77,6 +123,10 @@ class GatewayServices:
             stream=settings.audit_stream,
             maxlen=settings.audit_maxlen,
         )
+        self.policy_store = PolicyStore(
+            self.redis_pool,
+            settings=settings,
+        )
         self.prompt_filter = PromptFilterService(self.ml_client)
         self.pii_masker = PIIMaskerService(metrics=metrics)
         self.rate_limiter = SemanticRateLimiterService(
@@ -85,11 +135,23 @@ class GatewayServices:
             metrics=metrics,
         )
         self.url_verifier = URLVerifierService()
+        self.policy_resolver = DynamicPolicyResolver(
+            self.policy_store,
+            allow_header_group_override=settings.allow_header_group_override,
+        )
+        self.topic_rails = EmbeddingTopicRails(self.ml_client)
+        self.semantic_cache = SemanticCacheService(
+            vector_store=RedisNumpyVectorStore(self.redis_pool.client),
+            metrics=metrics,
+        )
         self.pipeline = SecurityPipeline(
             self.llm_client,
+            policy_resolver=self.policy_resolver,
             prompt_filter=self.prompt_filter,
             pii_masker=self.pii_masker,
             rate_limiter=self.rate_limiter,
+            topic_rails=self.topic_rails,
+            semantic_cache=self.semantic_cache,
             url_verifier=self.url_verifier,
             ml_client=self.ml_client,
             metrics=metrics,
@@ -130,6 +192,7 @@ class GatewayServices:
         if self._closed:
             return
         self._closed = True
+        await self.policy_store.shutdown()
         closers = (
             ("llm_client", self.llm_client.aclose),
             ("ml_client", self.ml_client.aclose),
@@ -160,6 +223,7 @@ async def lifespan(app: FastAPI):
     app.state.pipeline = services.pipeline
     app.state.audit_logger = services.audit_logger
     try:
+        await services.policy_store.startup()
         yield
     finally:
         await services.close()
@@ -276,6 +340,75 @@ def create_app(
         )
 
     app.include_router(router)
+    app.include_router(admin_router)
+
+    async def ml_proxy(
+        request: Request, path: str, payload: dict[str, Any]
+    ) -> Response:
+        try:
+            response = await request.app.state.services.ml_http.post(path, json=payload)
+        except httpx.HTTPError:
+            raise HTTPException(
+                status_code=503, detail="ML inference unavailable"
+            ) from None
+        return Response(
+            content=response.content,
+            status_code=response.status_code,
+            media_type=response.headers.get("content-type", "application/json"),
+        )
+
+    @app.post(
+        "/v1/embeddings",
+        tags=["ML inference proxy"],
+        summary="Generate mock/ONNX embeddings",
+        description="Proxies to the internal ML service. Default provider is deterministic mock, not a trained embedding model.",
+        response_model=EmbeddingsResponse,
+    )
+    async def embeddings_proxy(
+        request: Request, payload: EmbeddingsRequest
+    ) -> Response:
+        body = payload.model_dump(exclude_none=True)
+        if not body:
+            raise HTTPException(status_code=422, detail="Provide text or texts")
+        return await ml_proxy(request, "/v1/embeddings", body)
+
+    @app.post(
+        "/v1/detect/prompt-injection",
+        tags=["ML inference proxy"],
+        summary="Internal prompt injection classifier status",
+        description="Currently returns mock/unknown unless an inference provider is configured; unknown is not a safe verdict.",
+        response_model=InjectionDetectionResponse,
+    )
+    async def detect_injection_proxy(
+        request: Request, payload: InjectionDetectionRequest
+    ) -> Response:
+        return await ml_proxy(
+            request,
+            "/v1/detect/prompt-injection",
+            payload.model_dump(),
+        )
+
+    @app.post(
+        "/v1/onnx/check",
+        tags=["ML inference proxy"],
+        summary="Run synthetic ONNX infrastructure check",
+        description="Checks only the synthetic arithmetic fixture. This is not a security model.",
+    )
+    async def onnx_check_proxy(request: Request) -> Response:
+        try:
+            response = await request.app.state.services.ml_http.post(
+                "/v1/onnx/check", json={}
+            )
+        except httpx.HTTPError:
+            raise HTTPException(
+                status_code=503, detail="ML inference unavailable"
+            ) from None
+        return Response(
+            content=response.content,
+            status_code=response.status_code,
+            media_type=response.headers.get("content-type", "application/json"),
+        )
+
     return app
 
 

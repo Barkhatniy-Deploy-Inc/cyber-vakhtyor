@@ -24,6 +24,11 @@ def make_settings(**overrides: Any) -> GatewaySettings:
         "security_stage_timeout_ms": 150.0,
         "max_request_body_bytes": 131_072,
         "enable_mock_triggers": True,
+        "allow_header_group_override": False,
+        "admin_api_token": "test-admin-token",
+        "policies_file": "",
+        "guardrails_update_channel": "policies:updates",
+        "policy_cache_ttl_seconds": 10.0,
     }
     values.update(overrides)
     return GatewaySettings(**values)
