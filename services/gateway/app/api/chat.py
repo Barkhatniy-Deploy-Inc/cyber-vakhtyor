@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from ..core.auth import client_from_request
+from ..core.auth import API_KEY_HEADER, authenticator_from_app, client_from_request
 from ..schemas.chat import ChatCompletionRequest
 from ..schemas.context import GatewayContext
 
@@ -70,6 +70,29 @@ async def authenticate_request(request: Request) -> None:
 
     headers = {key.lower(): value for key, value in request.headers.items()}
     client_from_request(request, headers)
+
+
+@router.get("/v1/profile")
+async def current_profile(request: Request) -> JSONResponse:
+    """Expose the current key identity without invoking the chat pipeline."""
+    authenticator = authenticator_from_app(request)
+    supplied = request.headers.get(API_KEY_HEADER)
+    client = (
+        authenticator.authenticate({API_KEY_HEADER: supplied}) if supplied else None
+    )
+    profile = None
+    if client is not None and supplied is not None:
+        resolver = request.app.state.services.policy_resolver
+        _, _, policy = await resolver.resolve({API_KEY_HEADER: supplied})
+        profile = {
+            "key_id": client.key_id,
+            "user_group": client.user_group,
+            "policy_group": policy.profile_id,
+        }
+    return JSONResponse(
+        {"auth_required": authenticator.enabled, "profile": profile},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/v1/chat/completions")

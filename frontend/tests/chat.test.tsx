@@ -92,6 +92,25 @@ test("shows network errors and restores the message for retry", async () => {
   expect(fetchChat.mock.calls[1][1]?.body).toEqual(fetchChat.mock.calls[0][1]?.body);
 });
 
+test("uses the verified API key and requests sign-in if the Gateway rejects it", async () => {
+  cleanup();
+  const onAuthRequired = vi.fn();
+  render(<ChatApp apiKey="chat-test-key" onAuthRequired={onAuthRequired} />);
+  fetchChat.mockResolvedValueOnce(Response.json(
+    { detail: { message: "Missing or invalid API key" } },
+    { status: 401 },
+  ));
+
+  send("Test sign-in");
+
+  expect((await screen.findByRole("alert")).textContent).toBe("Missing or invalid API key");
+  expect(fetchChat.mock.calls[0][1]?.headers).toEqual({
+    "Content-Type": "application/json",
+    "X-API-Key": "chat-test-key",
+  });
+  expect(onAuthRequired).toHaveBeenCalledOnce();
+});
+
 test("shows the Gateway's upstream error without rendering an assistant reply", async () => {
   fetchChat.mockResolvedValueOnce(Response.json(
     { error: { message: "Upstream LLM request timed out" } },

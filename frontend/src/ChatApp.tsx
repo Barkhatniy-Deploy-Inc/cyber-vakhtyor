@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type RefObject } from "react";
 import { Icon, type IconName } from "./Icon";
+import { GatewayError } from "./gateway";
 
 type UserMessage = {
   role: "user";
@@ -20,7 +21,7 @@ const maxFiles = 3;
 const maxFileBytes = 8 * 1024;
 const emoji = ["😊", "✨", "🐱", "💜", "👍"];
 
-async function requestReply(messages: Message[]): Promise<AssistantMessage> {
+async function requestReply(messages: Message[], apiKey?: string): Promise<AssistantMessage> {
   const payload = messages.map((message) => {
     const { role, content } = message;
     if (role === "assistant" || !message.attachments.length) return { role, content };
@@ -32,7 +33,7 @@ async function requestReply(messages: Message[]): Promise<AssistantMessage> {
   try {
     response = await fetch("/v1/chat/completions", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(apiKey ? { "X-API-Key": apiKey } : {}) },
       body: JSON.stringify({ messages: payload }),
     });
   } catch {
@@ -40,8 +41,8 @@ async function requestReply(messages: Message[]): Promise<AssistantMessage> {
   }
   const data = await response.json().catch(() => null);
   if (!response.ok) {
-    const detail = data?.error?.message ?? data?.detail;
-    throw new Error(typeof detail === "string" ? detail : `Ошибка Gateway (${response.status}).`);
+    const detail = data?.error?.message ?? data?.detail?.message ?? data?.detail;
+    throw new GatewayError(response.status, typeof detail === "string" ? detail : `Ошибка Gateway (${response.status}).`);
   }
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== "string" || !content.trim()) {
@@ -54,16 +55,24 @@ function fileSize(bytes: number) {
   return bytes < 1024 ? `${bytes} Б` : `${(bytes / 1024).toLocaleString("ru", { maximumFractionDigits: 1 })} КБ`;
 }
 
-export function ChatApp() {
+type ChatProps = {
+  apiKey?: string;
+  pickerRef?: RefObject<HTMLInputElement | null>;
+  composerRef?: RefObject<HTMLInputElement | null>;
+  onAuthRequired?: () => void;
+};
+
+export function ChatApp({ apiKey, pickerRef, composerRef, onAuthRequired }: ChatProps = {}) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [pending, setPending] = useState<UserMessage | null>(null);
   const [error, setError] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
-  const [online, setOnline] = useState(() => navigator.onLine);
-  const messageInput = useRef<HTMLInputElement>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
+  const localComposer = useRef<HTMLInputElement>(null);
+  const localPicker = useRef<HTMLInputElement>(null);
+  const messageInput = composerRef ?? localComposer;
+  const fileInput = pickerRef ?? localPicker;
   const transcript = useRef<HTMLElement>(null);
   const busy = pending !== null;
   const visibleMessages = pending ? [...messages, pending] : messages;
@@ -72,16 +81,6 @@ export function ChatApp() {
     const pane = transcript.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
   }, [messages, pending]);
-
-  useEffect(() => {
-    const update = () => setOnline(navigator.onLine);
-    window.addEventListener("online", update);
-    window.addEventListener("offline", update);
-    return () => {
-      window.removeEventListener("online", update);
-      window.removeEventListener("offline", update);
-    };
-  }, []);
 
   function choosePrompt(prompt: (typeof prompts)[number]) {
     setInput(prompt.draft);
@@ -92,7 +91,7 @@ export function ChatApp() {
   function selectFiles(event: ChangeEvent<HTMLInputElement>) {
     const selected = Array.from(event.target.files ?? []);
     event.target.value = "";
-    if (selected.length === 0) return;
+    if (busy || selected.length === 0) return;
 
     const valid = selected.every(({ name, size }) =>
       size <= maxFileBytes && fileTypes.some((ext) => name.toLowerCase().endsWith(ext))
@@ -138,151 +137,121 @@ export function ChatApp() {
         }
       }));
       const next: Message[] = [...messages, { ...draft, attachments }];
-      const reply = await requestReply(next);
+      const reply = await requestReply(next, apiKey);
       setMessages([...next, reply]);
       setFiles([]);
     } catch (caught) {
       setInput(content);
       setError(caught instanceof Error ? caught.message : "Не удалось отправить сообщение.");
+      if (caught instanceof GatewayError && caught.status === 401) onAuthRequired?.();
     } finally {
       setPending(null);
     }
   }
 
   return (
-    <div className="workspace">
-      <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark"><Icon name="shield" /></span>
-          <div>
-            <p>Nyan.chat</p>
-            <span className="brand-product">AI Security Gateway</span>
+    <section className="chat-pane" aria-label="Чат">
+      {visibleMessages.length === 0 ? (
+        <div className="welcome">
+          <div className="welcome-content">
+            <div className="welcome-mark"><Icon name="chat" /></div>
+            <h2>Чем могу помочь?</h2>
+            <p>Задайте вопрос или прикрепите текстовый файл для анализа.</p>
+            <section className="examples" aria-labelledby="examples-title">
+              <h3 id="examples-title">Примеры запросов</h3>
+              <div className="prompts">
+                {prompts.map((prompt) => (
+                  <button type="button" key={prompt.name} className="prompt" onClick={() => choosePrompt(prompt)}>
+                    <span className="prompt-icon"><Icon name={prompt.icon} /></span>
+                    <span>{prompt.name}</span>
+                    <Icon name="chevron" className="prompt-arrow" />
+                  </button>
+                ))}
+              </div>
+            </section>
           </div>
         </div>
-        <nav aria-label="Рабочее пространство">
-          <button type="button" className="nav-item current" aria-current="page" onClick={() => messageInput.current?.focus()}>
-            <Icon name="chat" /><span>Чат</span>
-          </button>
-          <button type="button" className="nav-item" aria-label="Файлы" title="Прикрепить текстовый файл" onClick={() => fileInput.current?.click()} disabled={busy}>
-            <Icon name="folder" /><span>Файлы</span>
-          </button>
-        </nav>
-      </aside>
-      <main className="workarea">
-        <header className="workarea-header">
-          <h1>Ассистент</h1>
-          <div className="workarea-status">
-            <span className="demo-badge">Деморежим</span>
-            <span className="availability" data-online={online} title="Подключение браузера к сети">
-              <i /> {online ? "В сети" : "Нет сети"}
-            </span>
-          </div>
-        </header>
-        <section className="chat-pane" aria-label="Чат">
-          {visibleMessages.length === 0 ? (
-            <div className="welcome">
-              <div className="welcome-content">
-                <div className="welcome-mark"><Icon name="chat" /></div>
-                <h2>Чем могу помочь?</h2>
-                <p>Задайте вопрос или прикрепите текстовый файл для анализа.</p>
-                <section className="examples" aria-labelledby="examples-title">
-                  <h3 id="examples-title">Примеры запросов</h3>
-                  <div className="prompts">
-                    {prompts.map((prompt) => (
-                      <button type="button" key={prompt.name} className="prompt" onClick={() => choosePrompt(prompt)}>
-                        <span className="prompt-icon"><Icon name={prompt.icon} /></span>
-                        <span>{prompt.name}</span>
-                        <Icon name="chevron" className="prompt-arrow" />
-                      </button>
-                    ))}
-                  </div>
-                </section>
+      ) : (
+        <section className="transcript" ref={transcript} role="log" aria-label="Переписка">
+          {visibleMessages.map((message, index) => (
+            <div key={index} className={`message ${message.role}`}>
+              <div className="message-author">
+                <strong>{message.role === "user" ? "Вы" : "Nyan.chat"}</strong>
+                {message.role === "assistant" && message.mock && <span className="demo-badge">Демо-ответ</span>}
               </div>
-            </div>
-          ) : (
-            <section className="transcript" ref={transcript} role="log" aria-label="Переписка">
-              {visibleMessages.map((message, index) => (
-                <div key={index} className={`message ${message.role}`}>
-                  <div className="message-author">
-                    <strong>{message.role === "user" ? "Вы" : "Nyan.chat"}</strong>
-                    {message.role === "assistant" && message.mock && <span className="demo-badge">Демо-ответ</span>}
-                  </div>
-                  <p>{message.content}</p>
-                  {message.role === "user" && message.attachments.length > 0 && (
-                    <ul className="message-files" aria-label="Вложения">
-                      {message.attachments.map(({ name }) => <li key={name}><Icon name="file" /> {name}</li>)}
-                    </ul>
-                  )}
-                </div>
-              ))}
-              {busy && (
-                <p className="waiting" role="status">
-                  Ждём ответ от Gateway…
-                  <span className="waiting-dots" aria-hidden="true"><i /><i /><i /></span>
-                </p>
+              <p>{message.content}</p>
+              {message.role === "user" && message.attachments.length > 0 && (
+                <ul className="message-files" aria-label="Вложения">
+                  {message.attachments.map(({ name }) => <li key={name}><Icon name="file" /> {name}</li>)}
+                </ul>
               )}
-            </section>
-          )}
-
-          <form className="composer" onSubmit={submit}>
-            {error && <p className="error" role="alert">{error}</p>}
-            {files.length > 0 && (
-              <ul className="attachments" aria-label="Прикреплённые файлы">
-                {files.map(({ name, size }) => (
-                  <li className="attachment" key={name}>
-                    <Icon name="file" /><span title={name}>{name}</span><small>{fileSize(size)}</small>
-                    <button type="button" className="icon-button" aria-label={`Убрать файл ${name}`} disabled={busy} onClick={() => setFiles(files.filter((file) => file.name !== name))}>
-                      <Icon name="close" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <input type="file" accept={fileTypes.join(",")} ref={fileInput} multiple hidden onChange={selectFiles} />
-            <div className="composer-row">
-              <div className="composer-field">
-                <button type="button" className="icon-button" aria-label="Прикрепить текстовый файл" disabled={busy} onClick={() => fileInput.current?.click()}>
-                  <Icon name="clip" />
-                </button>
-                <input
-                  ref={messageInput}
-                  aria-label="Сообщение"
-                  value={input}
-                  onChange={(event) => setInput(event.target.value)}
-                  placeholder="Введите сообщение…"
-                  readOnly={busy}
-                />
-                <div className="emoji-control" onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    setShowEmoji(false);
-                    messageInput.current?.focus();
-                  }
-                }}>
-                  <button type="button" className="icon-button" aria-label="Добавить эмодзи" aria-expanded={showEmoji} disabled={busy} onClick={() => setShowEmoji(!showEmoji)}>
-                    <Icon name="smile" />
-                  </button>
-                  {showEmoji && (
-                    <div className="emoji-picker" aria-label="Эмодзи">
-                      {emoji.map((symbol) => (
-                        <button className="icon-button" type="button" key={symbol} onClick={() => {
-                          setInput(input + symbol);
-                          setShowEmoji(false);
-                          messageInput.current?.focus();
-                        }}>{symbol}</button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-              <button type="submit" className="send-button" aria-label="Отправить" disabled={busy || !input.trim()}>
-                <span>Отправить</span>
-                <Icon name="send" />
-              </button>
             </div>
-            <p className="composer-note">Тестовые ответы помечаются как «Демо-ответ».</p>
-          </form>
+          ))}
+          {busy && (
+            <p className="waiting" role="status">
+              Ждём ответ от Gateway…
+              <span className="waiting-dots" aria-hidden="true"><i /><i /><i /></span>
+            </p>
+          )}
         </section>
-      </main>
-    </div>
+      )}
+      <form className="composer" onSubmit={submit}>
+        {error && <p className="error" role="alert">{error}</p>}
+        {files.length > 0 && (
+          <ul className="attachments" aria-label="Прикреплённые файлы">
+            {files.map(({ name, size }) => (
+              <li className="attachment" key={name}>
+                <Icon name="file" /><span title={name}>{name}</span><small>{fileSize(size)}</small>
+                <button type="button" className="icon-button" aria-label={`Убрать файл ${name}`} disabled={busy} onClick={() => setFiles(files.filter((file) => file.name !== name))}>
+                  <Icon name="close" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <input type="file" accept={fileTypes.join(",")} ref={fileInput} multiple hidden disabled={busy} onChange={selectFiles} />
+        <div className="composer-row">
+          <div className="composer-field">
+            <button type="button" className="icon-button" aria-label="Прикрепить текстовый файл" disabled={busy} onClick={() => fileInput.current?.click()}>
+              <Icon name="clip" />
+            </button>
+            <input
+              ref={messageInput}
+              aria-label="Сообщение"
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              placeholder="Введите сообщение…"
+              readOnly={busy}
+            />
+            <div className="emoji-control" onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                setShowEmoji(false);
+                messageInput.current?.focus();
+              }
+            }}>
+              <button type="button" className="icon-button" aria-label="Добавить эмодзи" aria-expanded={showEmoji} disabled={busy} onClick={() => setShowEmoji(!showEmoji)}>
+                <Icon name="smile" />
+              </button>
+              {showEmoji && (
+                <div className="emoji-picker" aria-label="Эмодзи">
+                  {emoji.map((symbol) => (
+                    <button className="icon-button" type="button" key={symbol} onClick={() => {
+                      setInput(input + symbol);
+                      setShowEmoji(false);
+                      messageInput.current?.focus();
+                    }}>{symbol}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+          <button type="submit" className="send-button" aria-label="Отправить" disabled={busy || !input.trim()}>
+            <span>Отправить</span>
+            <Icon name="send" />
+          </button>
+        </div>
+        <p className="composer-note">Тестовые ответы помечаются как «Демо-ответ».</p>
+      </form>
+    </section>
   );
 }

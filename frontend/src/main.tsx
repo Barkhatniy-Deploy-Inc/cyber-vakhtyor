@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { ChatApp } from "./ChatApp";
+import { App } from "./App";
 import "./style.css";
 
-createRoot(document.getElementById("root")!).render(<ChatApp />);
+createRoot(document.getElementById("root")!).render(<App />);
