@@ -60,7 +60,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if len(parts) != 3 or parts[0] != b'GET':
             return self.reject(404)
         path = parts[1]
-        if path in (b'/docs', b'/openapi.json', b'/v1/profile'):
+        if path in (b'/docs', b'/openapi.json', b'/v1/profile') or path.startswith(b'/v1/admin/'):
             upstream = self.server.upstream
         elif path == b'/' or (path.startswith(b'/assets/') and b'..' not in path and b'%' not in path and b'?' not in path):
             upstream = self.server.frontend
@@ -74,6 +74,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
         parts = self.raw_requestline.rstrip(b'\r\n').split(b' ')
         if len(parts) != 3 or parts[0] != b'POST' or parts[1] != PATH:
             return self.reject(404)
+        self._forward_body('POST', PATH.decode('ascii'))
+
+    def do_PUT(self):
+        parts = self.raw_requestline.rstrip(b'\r\n').split(b' ')
+        if len(parts) != 3 or parts[0] != b'PUT' or not parts[1].startswith(b'/v1/admin/'):
+            return self.reject(404)
+        self._forward_body('PUT', parts[1].decode('ascii'))
+
+    def _forward_body(self, method, path):
         lengths = self.headers.get_all('Content-Length', [])
         if self.headers.get_all('Transfer-Encoding') or len(lengths) != 1:
             return self.reject(400)
@@ -90,7 +99,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if len(body) != length:
             return self.reject(400)
 
-        self.forward('POST', PATH.decode('ascii'), self.server.upstream, body)
+        self.forward(method, path, self.server.upstream, body)
 
     def forward(self, method, path, upstream, body):
         connection = http.client.HTTPConnection(*upstream, timeout=TIMEOUT)

@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { gatewayJSON, GatewayError, policyRequest, type Audit, type AuditEvent, type Policies, type Policy } from "./gateway";
 
-const auditLimit = 100;
+const auditLimit = 500;
 const groupPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const actionLabels: Record<string, string> = {
   allow: "Разрешено",
