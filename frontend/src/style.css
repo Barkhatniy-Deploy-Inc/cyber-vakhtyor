@@ -156,7 +156,9 @@ button:focus-visible, input:focus-visible {
     linear-gradient(155deg, #151634, #141839 83%);
 }
 
-.pane-top { display: flex; justify-content: flex-end; }
+.pane-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.gateway-link { color: var(--lavender); font-size: .85rem; text-underline-offset: 3px; }
+.security-status { margin: 0 0 8px; color: #a6edc1; font-size: .88rem; }
 .availability {
   display: inline-flex;
   align-items: center;

@@ -22,9 +22,10 @@ function send(content: string) {
 
 function reply(content: string, mock = false) {
   return Response.json({
+    id: `chat-${content}`,
     choices: [{ message: { role: "assistant", content } }],
     system_fingerprint: mock ? "mock" : "provider",
-  });
+  }, { headers: { "X-Security-Action": "allow" } });
 }
 
 test("sends turns to the Gateway with only the chat payload and renders the replies", async () => {
@@ -33,6 +34,7 @@ test("sends turns to the Gateway with only the chat payload and renders the repl
   send("  First question  ");
 
   expect(await screen.findByText("First answer")).toBeTruthy();
+  expect(await screen.findByText("Запрос проверен шлюзом безопасности.")).toBeTruthy();
   expect(screen.getByText("First question")).toBeTruthy();
   expect(fetchChat).toHaveBeenNthCalledWith(1, "/v1/chat/completions", {
     method: "POST",
