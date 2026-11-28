@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Icon, type IconName } from "./Icon";
-import cat from "./assets/nyan.webp";
 
 type UserMessage = {
   role: "user";
@@ -11,7 +10,7 @@ type AssistantMessage = { role: "assistant"; content: string; mock: boolean };
 type Message = UserMessage | AssistantMessage;
 
 const prompts: { name: string; icon: IconName; draft: string; attach?: boolean }[] = [
-  { name: "Объясни простыми словами", icon: "sparkle", draft: "Объясни простыми словами: " },
+  { name: "Объясни простыми словами", icon: "text", draft: "Объясни простыми словами: " },
   { name: "Напиши код на Python", icon: "code", draft: "Напиши код на Python, который " },
   { name: "Проанализируй файл", icon: "file", draft: "Проанализируй приложенный файл.", attach: true },
   { name: "Дай идеи", icon: "bulb", draft: "Дай идеи для " },
@@ -20,15 +19,6 @@ const fileTypes = [".txt", ".md", ".csv", ".json", ".log"];
 const maxFiles = 3;
 const maxFileBytes = 8 * 1024;
 const emoji = ["😊", "✨", "🐱", "💜", "👍"];
-const frameStars = [[5, 2], [16, 1.5], [42, 3], [65, 1.6], [83, 2.7], [97, 2.1], [8, 98], [27, 97.5], [46, 98.4], [66, 97.8], [89, 98.2], [97, 97]];
-const stars = [
-  [9, 18], [22, 31], [31, 8], [43, 24], [15, 59], [7, 77], [54, 10], [82, 19],
-  [94, 40], [68, 39], [88, 64], [93, 82], [29, 72], [63, 76], [75, 55], [4, 45],
-  [7, 9], [13, 32], [18, 21], [22, 54], [27, 14], [32, 42], [37, 56], [41, 9], [44, 34],
-  [48, 16], [56, 31], [59, 67], [62, 8], [65, 23], [71, 14], [73, 46], [78, 28], [84, 43],
-  [87, 10], [91, 23], [92, 53], [95, 33], [97, 61], [91, 74], [8, 66], [12, 87], [26, 81],
-  [42, 86], [65, 58], [82, 86],
-];
 
 async function requestReply(messages: Message[]): Promise<AssistantMessage> {
   const payload = messages.map((message) => {
@@ -62,16 +52,6 @@ async function requestReply(messages: Message[]): Promise<AssistantMessage> {
 
 function fileSize(bytes: number) {
   return bytes < 1024 ? `${bytes} Б` : `${(bytes / 1024).toLocaleString("ru", { maximumFractionDigits: 1 })} КБ`;
-}
-
-function Starfield({ frame = false }: { frame?: boolean }) {
-  return (
-    <div className={frame ? "starfield stage-stars" : "starfield"} aria-hidden="true">
-      {(frame ? frameStars : stars).map(([left, top], index) => (
-        <i key={`${left}-${top}`} className={(frame ? index % 2 === 0 : index < 16) ? "twinkle" : "star-dot"} style={{ left: `${left}%`, top: `${top}%` }} />
-      ))}
-    </div>
-  );
 }
 
 export function ChatApp() {
@@ -170,67 +150,63 @@ export function ChatApp() {
   }
 
   return (
-    <div className="stage">
-      <Starfield frame />
-      <main className="chat-window">
-        <header className="titlebar">
-          <img className="brand-cat" src={cat} alt="" />
-          <h1>Nyan.chat</h1>
-          <Icon name="star" className="brand-star" />
-          <span className="window-controls" aria-hidden="true">
-            <Icon name="minus" /><Icon name="square" /><Icon name="close" />
-          </span>
-        </header>
-
-        <aside className="sidebar">
-          <nav aria-label="Разделы">
-            <button type="button" className="nav-item current" aria-current="page" onClick={() => messageInput.current?.focus()}>
-              <Icon name="chat" /><span>Чат</span>
-            </button>
-            <button type="button" className="nav-item" onClick={() => fileInput.current?.click()} disabled={busy}>
-              <Icon name="folder" /><span>Файлы</span>
-            </button>
-            <button type="button" className="nav-item" disabled>
-              <Icon name="settings" /><span>Настройки</span>
-            </button>
-            <button type="button" className="nav-item" disabled>
-              <Icon name="profile" /><span>Профиль</span>
-            </button>
-          </nav>
-          <div className="sidebar-mascot" aria-hidden="true">
-            <Icon name="heart" /><Icon name="heart" /><Icon name="heart" />
-            <img src={cat} alt="" />
+    <div className="workspace">
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-mark"><Icon name="shield" /></span>
+          <div>
+            <p>Nyan.chat</p>
+            <span className="brand-product">AI Security Gateway</span>
           </div>
-        </aside>
-
-        <section className="chat-pane" aria-label="Чат">
-          <Starfield />
-          <div className="pane-top">
+        </div>
+        <nav aria-label="Рабочее пространство">
+          <button type="button" className="nav-item current" aria-current="page" onClick={() => messageInput.current?.focus()}>
+            <Icon name="chat" /><span>Чат</span>
+          </button>
+          <button type="button" className="nav-item" aria-label="Файлы" title="Прикрепить текстовый файл" onClick={() => fileInput.current?.click()} disabled={busy}>
+            <Icon name="folder" /><span>Файлы</span>
+          </button>
+        </nav>
+      </aside>
+      <main className="workarea">
+        <header className="workarea-header">
+          <h1>Ассистент</h1>
+          <div className="workarea-status">
+            <span className="demo-badge">Деморежим</span>
             <span className="availability" data-online={online} title="Подключение браузера к сети">
-              <i /> {online ? "Онлайн" : "Офлайн"}
+              <i /> {online ? "В сети" : "Нет сети"}
             </span>
           </div>
+        </header>
+        <section className="chat-pane" aria-label="Чат">
           {visibleMessages.length === 0 ? (
             <div className="welcome">
-              <img className="hero-cat" src={cat} alt="" />
-              <div className="greeting">
-                <h2>Привет!</h2>
-                <p>Чем могу помочь? <Icon name="heart" /></p>
+              <div className="welcome-content">
+                <div className="welcome-mark"><Icon name="chat" /></div>
+                <h2>Чем могу помочь?</h2>
+                <p>Задайте вопрос или прикрепите текстовый файл для анализа.</p>
+                <section className="examples" aria-labelledby="examples-title">
+                  <h3 id="examples-title">Примеры запросов</h3>
+                  <div className="prompts">
+                    {prompts.map((prompt) => (
+                      <button type="button" key={prompt.name} className="prompt" onClick={() => choosePrompt(prompt)}>
+                        <span className="prompt-icon"><Icon name={prompt.icon} /></span>
+                        <span>{prompt.name}</span>
+                        <Icon name="chevron" className="prompt-arrow" />
+                      </button>
+                    ))}
+                  </div>
+                </section>
               </div>
-              <div className="prompts">
-                {prompts.map((prompt) => (
-                  <button type="button" key={prompt.name} className="prompt" onClick={() => choosePrompt(prompt)}>
-                    <Icon name={prompt.icon} /><span>{prompt.name}</span>
-                  </button>
-                ))}
-              </div>
-              <p className="demo-note">Mock-ответы предназначены только для демонстрации.</p>
             </div>
           ) : (
             <section className="transcript" ref={transcript} role="log" aria-label="Переписка">
               {visibleMessages.map((message, index) => (
                 <div key={index} className={`message ${message.role}`}>
-                  <strong>{message.role === "user" ? "Вы" : message.mock ? "Nyan.chat (mock)" : "Nyan.chat"}</strong>
+                  <div className="message-author">
+                    <strong>{message.role === "user" ? "Вы" : "Nyan.chat"}</strong>
+                    {message.role === "assistant" && message.mock && <span className="demo-badge">Демо-ответ</span>}
+                  </div>
                   <p>{message.content}</p>
                   {message.role === "user" && message.attachments.length > 0 && (
                     <ul className="message-files" aria-label="Вложения">
@@ -273,7 +249,7 @@ export function ChatApp() {
                   aria-label="Сообщение"
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
-                  placeholder="Написать запрос…"
+                  placeholder="Введите сообщение…"
                   readOnly={busy}
                 />
                 <div className="emoji-control" onKeyDown={(event) => {
@@ -299,9 +275,11 @@ export function ChatApp() {
                 </div>
               </div>
               <button type="submit" className="send-button" aria-label="Отправить" disabled={busy || !input.trim()}>
+                <span>Отправить</span>
                 <Icon name="send" />
               </button>
             </div>
+            <p className="composer-note">Тестовые ответы помечаются как «Демо-ответ».</p>
           </form>
         </section>
       </main>

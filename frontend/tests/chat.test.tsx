@@ -116,11 +116,11 @@ test("shows an error for a response without chat content", async () => {
 test("labels a mock reply as part of the demo", async () => {
   fetchChat.mockResolvedValueOnce(reply("Mock answer", true));
 
-  expect(screen.getByText(/Mock-ответы предназначены только для демонстрации/)).toBeTruthy();
+  expect(screen.getByText(/Тестовые ответы помечаются/)).toBeTruthy();
   send("Demo question");
 
   expect(await screen.findByText("Mock answer")).toBeTruthy();
-  expect(screen.getByText("Nyan.chat (mock)")).toBeTruthy();
+  expect(screen.getByRole("log").textContent).toContain("Демо-ответ");
 });
 
 test("puts a suggestion in the composer for editing and puts the cursor in the field", () => {
