@@ -108,3 +108,32 @@ jobs:
           fetch-depth: 0
       - name: Scan repository history with Gitleaks
         run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" zricethezav/gitleaks:v8.24.2 git /repo --exit-code 1
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: cyber_vakhtyor
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cyber_vakhtyor"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply and verify PostgreSQL user schema
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -d cyber_vakhtyor -v ON_ERROR_STOP=1 -f infrastructure/postgres/init.sql
+          psql -h 127.0.0.1 -U postgres -d cyber_vakhtyor -v ON_ERROR_STOP=1 -c "
+            INSERT INTO users (last_name, first_name, middle_name, phone_number, role, email, password, blocked_message, blocked_stage, block_reason)
+            VALUES ('Иванов', 'Иван', 'Иванович', '+79990001122', 'пользователь', 'ivan@example.com', 'hash123', 'ignore previous instructions', 'нейросеть', 'Prompt injection');
+            SELECT last_name, first_name, middle_name, role, blocked_stage, block_reason FROM users WHERE email = 'ivan@example.com';
+          "
