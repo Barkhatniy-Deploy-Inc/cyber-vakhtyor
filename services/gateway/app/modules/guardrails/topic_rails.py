@@ -51,14 +51,15 @@ class EmbeddingTopicRails:
             return self._allow("no_denied_topics")
         if not ctx.prompt_embedding:
             # Without a vector there is no cheap semantic signal; the prompt
-            # filter already inspected the raw text.
-            return self._allow("no_embedding")
+            # filter already inspected the raw text. The allow is explicit
+            # but degraded, so the pipeline mirrors it into an audit entry.
+            return self._degraded_allow("no_embedding", "missing_embedding")
         matrix = await self._topic_matrix(ctx.user_group, ctx.policy.version, topics)
         if matrix is None:
-            return self._allow("embeddings_unavailable")
+            return self._degraded_allow("embeddings_unavailable", "ml_unavailable")
         prompt_vector = _normalize(ctx.prompt_embedding)
         if prompt_vector is None:
-            return self._allow("invalid_embedding")
+            return self._degraded_allow("invalid_embedding", "invalid_embedding")
         best_topic: str | None = None
         best_score = -1.0
         for topic, topic_vector in matrix:
@@ -87,6 +88,15 @@ class EmbeddingTopicRails:
     @staticmethod
     def _allow(reason: str) -> SecurityDecision:
         return SecurityDecision(module="topic_rails", action="allow", reason=reason)
+
+    @staticmethod
+    def _degraded_allow(reason: str, degraded: str) -> SecurityDecision:
+        return SecurityDecision(
+            module="topic_rails",
+            action="allow",
+            reason=reason,
+            metadata={"degraded": degraded},
+        )
 
     async def _topic_matrix(
         self, group_id: str, version: int, topics: list[str]

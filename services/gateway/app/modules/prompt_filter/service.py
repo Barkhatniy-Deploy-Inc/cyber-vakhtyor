@@ -54,16 +54,14 @@ class PromptFilterService:
                 reason="tier1_clean",
                 score=best.score if best else 0.0,
             )
-        detector = getattr(
-            self.ml_client, "detect_prompt_injection_verdict", None
-        ) or getattr(self.ml_client, "detect_prompt_injection")
+        detector = (
+            getattr(self.ml_client, "detect_prompt_injection_verdict", None)
+            or self.ml_client.detect_prompt_injection
+        )
         try:
             results = await asyncio.wait_for(
                 asyncio.gather(
-                    *(
-                        detector(normalize_and_extract(text).text)
-                        for text in texts
-                    )
+                    *(detector(normalize_and_extract(text).text) for text in texts)
                 ),
                 self.timeout,
             )

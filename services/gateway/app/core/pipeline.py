@@ -299,8 +299,9 @@ class SecurityPipeline:
                 return None
             decision = SecurityDecision(
                 module="prompt_filter",
-                action="allow",
+                action="audit",
                 reason="stage_timeout_fail_open",
+                metadata={"degraded": "stage_timeout"},
             )
             ctx.add_decision(decision)
             return decision
@@ -393,8 +394,9 @@ class SecurityPipeline:
             )
             return SecurityDecision(
                 module="rate_limit",
-                action="allow",
+                action="audit",
                 reason="stage_timeout_fail_open",
+                metadata={"degraded": "stage_timeout"},
             )
         except Exception:  # noqa: BLE001 - security modules fail open here
             ctx.add_decision(
@@ -407,8 +409,9 @@ class SecurityPipeline:
             )
             return SecurityDecision(
                 module="rate_limit",
-                action="allow",
+                action="audit",
                 reason="module_error_fail_open",
+                metadata={"degraded": "module_error"},
             )
         if isinstance(decision, SecurityDecision):
             self._mirror_degraded_allow(ctx, decision)
@@ -423,8 +426,9 @@ class SecurityPipeline:
         )
         return SecurityDecision(
             module="rate_limit",
-            action="allow",
+            action="audit",
             reason="invalid_decision_fail_open",
+            metadata={"degraded": "invalid_decision"},
         )
 
     async def _safe_topic_check(self, ctx: GatewayContext) -> SecurityDecision:
@@ -443,8 +447,9 @@ class SecurityPipeline:
             )
             return SecurityDecision(
                 module="topic_rails",
-                action="allow",
+                action="audit",
                 reason="stage_timeout_fail_open",
+                metadata={"degraded": "stage_timeout"},
             )
         except Exception:  # noqa: BLE001 - security modules fail open here
             ctx.add_decision(
@@ -457,8 +462,9 @@ class SecurityPipeline:
             )
             return SecurityDecision(
                 module="topic_rails",
-                action="allow",
+                action="audit",
                 reason="module_error_fail_open",
+                metadata={"degraded": "module_error"},
             )
         if isinstance(decision, SecurityDecision):
             self._mirror_degraded_allow(ctx, decision)
@@ -473,8 +479,9 @@ class SecurityPipeline:
         )
         return SecurityDecision(
             module="topic_rails",
-            action="allow",
+            action="audit",
             reason="invalid_decision_fail_open",
+            metadata={"degraded": "invalid_decision"},
         )
 
     async def _cache_lookup(self, ctx: GatewayContext) -> dict[str, Any] | None:

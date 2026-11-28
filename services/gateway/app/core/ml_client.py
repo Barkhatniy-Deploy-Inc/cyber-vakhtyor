@@ -59,11 +59,21 @@ class MLClient:
         return result if all(result) else None
 
     async def detect_prompt_injection(self, text: str) -> bool | None:
+        detected, _mock = await self.detect_prompt_injection_verdict(text)
+        return detected
+
+    async def detect_prompt_injection_verdict(
+        self, text: str
+    ) -> tuple[bool | None, bool]:
+        """Return ``(detected, mock)``; ``None`` means unknown, not "safe"."""
+
         payload = await self._post("/v1/detect/prompt-injection", {"text": text})
         if payload is None:
-            return None
+            return None, False
         detected = payload.get("detected")
-        return detected if isinstance(detected, bool) else None
+        if not isinstance(detected, bool):
+            return None, False
+        return detected, bool(payload.get("mock", False))
 
     async def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any] | None:
         try:
