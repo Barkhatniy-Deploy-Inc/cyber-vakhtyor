@@ -33,7 +33,11 @@ smoke:
 	@./scripts/smoke.sh
 
 demo:
-	$(PYTHON) scripts/demo_showcase.py
+	@if command -v uv >/dev/null 2>&1; then \
+		uv run --with httpx==0.28.1 $(PYTHON) scripts/demo_showcase.py; \
+	else \
+		$(PYTHON) scripts/demo_showcase.py; \
+	fi
 
 tunnel:
 	@./scripts/start-tunnel.sh
