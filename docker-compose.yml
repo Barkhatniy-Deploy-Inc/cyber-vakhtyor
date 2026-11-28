@@ -94,6 +94,8 @@ services:
       POLICIES_FILE: "${POLICIES_FILE:-/app/config/default_policies.yaml}"
       GUARDRAILS_UPDATE_CHANNEL: "${GUARDRAILS_UPDATE_CHANNEL:-policies:updates}"
       POLICY_CACHE_TTL_SECONDS: "${POLICY_CACHE_TTL_SECONDS:-10}"
+      AUTH_MODE: "${AUTH_MODE:-off}"
+      AUTH_API_KEYS: "${AUTH_API_KEYS:-}"
     depends_on:
       redis:
         condition: service_healthy

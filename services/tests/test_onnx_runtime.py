@@ -40,6 +40,23 @@ async def test_synthetic_model_runs_on_cpu(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_synthetic_onnx_check_is_not_reported_as_protection(monkeypatch):
+    app = load_app(monkeypatch, "onnx", SERVICE / "synthetic.onnx")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        ready = await client.get("/ready")
+
+    body = ready.json()
+    assert ready.status_code == 200
+    assert body["mock"] is False
+    assert body["protection_mode"] == "mock"
+    assert body["protection_ready"] is False
+    assert body["components"]["embeddings"]["mode"] == "mock"
+    assert body["components"]["prompt_injection"]["mode"] == "heuristic"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("content", [None, b"corrupted"])
 async def test_missing_or_corrupt_model_is_unready_not_mock(
     monkeypatch, tmp_path, content

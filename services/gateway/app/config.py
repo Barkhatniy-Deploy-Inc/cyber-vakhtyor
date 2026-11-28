@@ -33,6 +33,8 @@ _ENV_TO_FIELD: dict[str, str] = {
     "POLICIES_FILE": "policies_file",
     "GUARDRAILS_UPDATE_CHANNEL": "guardrails_update_channel",
     "POLICY_CACHE_TTL_SECONDS": "policy_cache_ttl_seconds",
+    "AUTH_MODE": "auth_mode",
+    "AUTH_API_KEYS": "auth_api_keys",
 }
 
 
@@ -57,6 +59,10 @@ class GatewaySettings(BaseModel):
     policies_file: str = ""
     guardrails_update_channel: str = "policies:updates"
     policy_cache_ttl_seconds: float = Field(default=10.0, gt=0)
+    # Inbound authentication. ``off`` keeps the local demo open; ``api_key``
+    # requires a valid ``X-API-Key`` and fails closed on any resolution error.
+    auth_mode: Literal["off", "api_key"] = "off"
+    auth_api_keys: str = ""
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> GatewaySettings:

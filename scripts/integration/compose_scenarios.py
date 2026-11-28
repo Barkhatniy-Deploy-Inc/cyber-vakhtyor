@@ -87,7 +87,14 @@ def main():
                 try:
                     actual = request("gateway", "/ready")
                     last_status = str(actual[0])
-                    if actual[0] == status and (status != 200 or actual[1] == {"status": "ready"}):
+                    ready_body_ok = (
+                        status != 200
+                        or (
+                            actual[1].get("status") in {"ready", "degraded"}
+                            and actual[1].get("dependencies_ready") is True
+                        )
+                    )
+                    if actual[0] == status and ready_body_ok:
                         return
                 except RuntimeError:
                     pass
@@ -124,7 +131,15 @@ def main():
                 raise RuntimeError("Unexpected gateway security action")
             print("PASS: gateway mock chat contract", flush=True)
             expect("ml", "/health", 200, {"status": "ok"})
-            expect("ml", "/ready", 200, {"status": "ready", "mock": True})
+            ml_ready = request("ml", "/ready")
+            if (
+                ml_ready[0] != 200
+                or ml_ready[1].get("status") != "ready"
+                or ml_ready[1].get("mock") is not True
+                or ml_ready[1].get("protection_mode") != "mock"
+                or ml_ready[1].get("protection_ready") is not False
+            ):
+                raise RuntimeError("Unexpected ML mock readiness contract")
             embedding = request("ml", "/v1/embeddings", "POST", '{"text":"integration"}')
             if (embedding[0] != 200 or not embedding[1].get("mock")
                     or len(embedding[1].get("embedding", [])) != 312

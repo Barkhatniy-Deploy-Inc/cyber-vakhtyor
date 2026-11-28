@@ -168,14 +168,21 @@ Compose читает `.env` из корня проекта; переменные
 
 | Сервис | Endpoint | Ответ и назначение |
 | --- | --- | --- |
-| Gateway | `GET /health` | `200 {"status":"ok"}` — процесс отвечает, без проверки зависимостей. |
-| Gateway | `GET /ready` | `200 {"status":"ready"}`, если Redis и ML отвечают; иначе `503` с `detail`. |
+| Gateway | `GET /health` | `200 {"status":"ok"}` — liveness: процесс отвечает, зависимости не проверяются. |
+| Gateway | `GET /ready` | `200`, если Redis и ML доступны, иначе `503`. В теле всегда есть `dependencies_ready`, `protection_mode` (`enforced`/`mock`/`heuristic`/`unknown`) и `protection_ready`. `status="ready"` только при `protection_mode="enforced"`; mock/эвристика дают `status="degraded"` и `protection_ready=false`. |
 | Gateway | `POST /v1/chat/completions` | OpenAI-совместимый JSON с массивом `messages` (`min_length=1`). В режиме `mock` возвращает `200` c `object="chat.completion"`; в режиме `openai_compatible` проксирует ответ upstream. Заголовки ответа: `X-Request-Id`, `X-Gateway-Overhead-Ms`, `X-Cache-Status`, `X-Security-Action`. Ошибки: `403` при блокировке политикой, `413` при превышении `MAX_REQUEST_BODY_BYTES`, `429` при rate limit, `502`/`504` при сбое upstream. |
 | Gateway | `GET /metrics` | Метрики Prometheus в текстовом формате. |
 | ML | `GET /health` | `200 {"status":"ok"}`. |
-| ML | `GET /ready` | `200 {"status":"ready","mock":true}` — готовность mock, не модели. |
+| ML | `GET /ready` | `200` с `mock`, `protection_mode` и `protection_ready`. В mock-режиме: `{"status":"ready","mock":true,"protection_mode":"mock","protection_ready":false,...}` — сервис готов, но защита не включена. ONNX-проверка арифметической фикстуры не делает `protection_ready=true`. |
 | ML | `POST /v1/embeddings` | JSON `{"text":"пример"}` → детерминированный L2-нормализованный hash embedding, помеченный `mock: true`; пакетный вариант принимает `{"texts":[...]}`. Это не результат обученной модели. |
 | ML | `POST /v1/detect/prompt-injection` | JSON `{"text":"пример"}` → `200 {"detected":null,"mock":true,"detail":"Prompt injection detection is not implemented"}`. `null` не означает, что запрос безопасен. |
+
+`/ready` не выдаёт mock за защиту. Если ML embeddings, детектор или
+провайдер репутации URL работают в mock/эвристическом режиме, gateway отвечает
+`200` с `status="degraded"`, `protection_mode="mock"` и
+`protection_ready=false`: зависимости доступны, но защитный режим не включён.
+Ошибка, таймаут или некорректный ответ зависимости дают `503`,
+`protection_mode="unknown"` и `protection_ready=false`.
 
 ```bash
 curl -fsS http://127.0.0.1:8000/health

@@ -11,6 +11,11 @@ class ThreatVerdict:
 
 
 class MockThreatIntelProvider:
+    """Deterministic offline reputation stub; it is not real threat intel."""
+
+    mock = True
+    mode = "mock"
+    detail = "Deterministic offline reputation stub, not real threat intelligence"
     malicious_hosts = frozenset(
         {"malware.testing.google.test", "phishing.demo.local", "evil-exfil.test"}
     )
