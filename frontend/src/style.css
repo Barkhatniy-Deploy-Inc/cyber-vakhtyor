@@ -354,6 +354,10 @@ button:focus-visible, input:focus-visible {
 .emoji-picker button { width: 30px; height: 33px; font-size: 17px; }
 
 @media (prefers-reduced-motion: no-preference) {
+  .brand-cat, .hero-cat { animation: cat-hop 2.8s ease-in-out infinite; transform-origin: 50% 100%; }
+  .starfield .twinkle { animation: star-glow 2.4s ease-in-out infinite; }
+  .starfield .twinkle:nth-child(3n) { animation-delay: -.8s; }
+  .starfield .twinkle:nth-child(5n) { animation-delay: -1.5s; }
   .message { animation: message-arrive 180ms ease-out; }
 
   .waiting-dots i { animation: waiting-pulse 1.2s ease-in-out infinite; }
@@ -378,6 +382,18 @@ button:focus-visible, input:focus-visible {
   @keyframes waiting-pulse {
     0%, 70%, 100% { opacity: .45; transform: scale(.8); }
     35% { opacity: 1; transform: scale(1); }
+  }
+
+  @keyframes cat-hop {
+    0%, 70%, 100% { transform: translateY(0) rotate(0deg); }
+    78% { transform: translateY(-9px) rotate(-2deg); }
+    86% { transform: translateY(0) rotate(2deg); }
+    92% { transform: translateY(-3px) rotate(0deg); }
+  }
+
+  @keyframes star-glow {
+    0%, 100% { opacity: .55; transform: translate(-50%, -50%) scale(.85); }
+    50% { opacity: 1; transform: translate(-50%, -50%) scale(1.08); }
   }
 }
 
