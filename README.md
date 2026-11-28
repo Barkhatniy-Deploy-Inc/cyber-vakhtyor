@@ -34,6 +34,7 @@ Embeddings по умолчанию — детерминированный hash-b
 services/gateway/          Gateway, Dockerfile и зависимости
 services/ml-inference/     ML mock, Dockerfile и зависимости
 services/tests/            Тесты сервисов
+frontend/                  React/TypeScript чат для демо
 docker-compose.yml         Сервисы, сеть, volumes и опциональные профили
 infrastructure/            Конфигурация инфраструктуры
 infrastructure/observability/ Конфигурация Prometheus и правила
@@ -63,6 +64,43 @@ make down       # остановить и удалить контейнеры о
 Дождитесь готовности сервисов перед `make smoke`. По умолчанию gateway доступен
 по адресу `http://127.0.0.1:8000`. `make down` не удаляет именованный volume
 Redis; данные сохраняются между перезапусками.
+
+### React-чат
+
+```bash
+docker compose up -d --build --wait frontend
+```
+
+Откройте <http://127.0.0.1:8081> и отправьте сообщение. По умолчанию Gateway
+возвращает детерминированный mock-ответ без токена. Чат помечает такие ответы
+как демонстрационные. Браузер отправляет сообщения только на
+`POST /v1/chat/completions` своего origin, откуда запрос проксируется в Gateway.
+
+Для разработки с уже запущенным Gateway используйте Node.js 22:
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Откройте <http://localhost:5173>. При другом порте Gateway задайте
+`GATEWAY_DEV_URL=http://127.0.0.1:<порт>` при запуске Vite. Эту переменную
+читает сервер Vite для проксирования. Тесты чата запускаются через `npm test`.
+
+Переменные Tooken предназначены для backend-интеграции в Gateway. Mock-демо
+готово к запуску. Для подключения Tooken Club нужны
+[backend-задача #3](https://github.com/Barkhatniy-Deploy-Inc/cyber-vakhtyor/issues/3)
+и подтверждённые владельцем Tooken формат запроса и ответа, URL, модель и
+заголовок авторизации. Токен хранится в серверном окружении Gateway.
+
+| Переменная | По умолчанию | Назначение после подключения |
+| --- | --- | --- |
+| `TOOKEN_MODE` | `mock` | `mock` для демо или `openai_compatible` для Tooken Club. |
+| `TOOKEN_API_URL` | пусто | URL эндпоинта Tooken Club. |
+| `TOOKEN_API_TOKEN` | пусто | Серверный токен Tooken Club. |
+| `TOOKEN_MODEL` | пусто | Идентификатор модели Tooken Club. |
+| `TOOKEN_TIMEOUT_SECONDS` | `30` | Таймаут запроса к Tooken Club в секундах. |
 
 ### Быстрое демо и Swagger
 
@@ -141,6 +179,7 @@ Compose читает `.env` из корня проекта; переменные
 | Переменная | По умолчанию | Назначение |
 | --- | --- | --- |
 | `GATEWAY_PORT` | `8000` | Порт gateway на `127.0.0.1` хоста; внутри контейнера всегда `8000`. |
+| `FRONTEND_PORT` | `8081` | Порт React-чата на `127.0.0.1` хоста. |
 | `REDIS_URL` | `redis://redis:6379/0` | Адрес Redis для gateway. |
 | `ML_INFERENCE_URL` | `http://ml-inference:8001` | Адрес ML inference для gateway. |
 | `INTERNAL_TIMEOUT_SECONDS` | `2` | Таймаут в секундах для проверок зависимостей gateway. |

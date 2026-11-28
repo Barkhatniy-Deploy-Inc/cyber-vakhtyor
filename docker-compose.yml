@@ -130,8 +130,13 @@ services:
     restart: unless-stopped
     build:
       context: ./frontend
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8081}:80"
     networks:
       - backend
+    depends_on:
+      gateway:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/ || exit 1"]
       interval: 10s
