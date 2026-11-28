@@ -313,8 +313,8 @@ class SecurityPipeline:
             if isinstance(prompt_result, SecurityDecision):
                 prompt_decision = prompt_result
             else:
-                # A raised module error is not a clean verdict: mirror it as an
-                # explicit audit decision so the fail-open allow stays visible.
+                # A raised module error is not a clean verdict: record it as an
+                # explicit audit decision, never as an allow (BE-2 contract).
                 ctx.add_decision(
                     SecurityDecision(
                         module="prompt_filter",
@@ -325,8 +325,9 @@ class SecurityPipeline:
                 )
                 prompt_decision = SecurityDecision(
                     module="prompt_filter",
-                    action="allow",
+                    action="audit",
                     reason="module_error_fail_open",
+                    metadata={"degraded": "module_error"},
                 )
             ctx.add_decision(prompt_decision)
             self._mirror_degraded_allow(ctx, prompt_decision)

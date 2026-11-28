@@ -247,6 +247,45 @@ _PLACEHOLDER_WORDS = frozenset(
 )
 _MIN_SECRET_LENGTH = 12
 _MIN_SECRET_ENTROPY = 3.3
+_API_KEY_MARKERS = (
+    "sk-",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "akia",
+    "asia",
+    "agpa",
+    "aida",
+    "aroa",
+    "aipa",
+    "anpa",
+    "anva",
+    "abia",
+    "aiza",
+    "xox",
+    "bearer ",
+    "eyj",
+)
+_GENERIC_SECRET_MARKERS = (
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "token",
+    "api_key",
+    "api-key",
+    "apikey",
+    "access_token",
+    "access-token",
+    "auth_token",
+    "client_secret",
+    "private_key",
+    "private-key",
+    "aws_secret_access_key",
+)
 
 
 def normalize_entities(entities: object | None) -> frozenset[str]:
@@ -340,10 +379,25 @@ def _is_phone_candidate(raw: str) -> bool:
 
 
 def _find_private_keys(text: str) -> list[DetectedSpan]:
+    if "-----BEGIN " not in text or "PRIVATE KEY-----" not in text:
+        return []
     return [_span(match, PRIVATE_KEY) for match in _PRIVATE_KEY_RE.finditer(text)]
 
 
 def _find_db_uris(text: str) -> list[DetectedSpan]:
+    lowered = text.lower()
+    if not any(
+        scheme in lowered
+        for scheme in (
+            "postgres://",
+            "postgresql://",
+            "mysql://",
+            "mongodb://",
+            "redis://",
+            "amqp://",
+        )
+    ):
+        return []
     spans: list[DetectedSpan] = []
     for match in _DB_URI_RE.finditer(text):
         end = match.end()
@@ -363,6 +417,11 @@ def _find_db_uris(text: str) -> list[DetectedSpan]:
 
 
 def _find_api_keys(text: str) -> list[DetectedSpan]:
+    lowered = text.lower()
+    if not any(marker in lowered for marker in _API_KEY_MARKERS) and not re.search(
+        r"\b\d{8,10}:", text
+    ):
+        return []
     spans: list[DetectedSpan] = []
     for pattern in _API_KEY_PATTERNS:
         spans.extend(_span(match, API_KEY) for match in pattern.finditer(text))
@@ -370,6 +429,9 @@ def _find_api_keys(text: str) -> list[DetectedSpan]:
 
 
 def _find_generic_secrets(text: str) -> list[DetectedSpan]:
+    lowered = text.lower()
+    if not any(marker in lowered for marker in _GENERIC_SECRET_MARKERS):
+        return []
     spans: list[DetectedSpan] = []
     for match in _GENERIC_SECRET_RE.finditer(text):
         value_start = match.start("value")
@@ -453,6 +515,8 @@ def _find_ipv4(text: str) -> list[DetectedSpan]:
 
 
 def _find_ipv6(text: str) -> list[DetectedSpan]:
+    if ":" not in text:
+        return []
     spans: list[DetectedSpan] = []
     for match in _IPV6_CANDIDATE_RE.finditer(text):
         candidate = match.group(1)
