@@ -4,17 +4,12 @@ import logging
 
 import httpx
 import pytest
-from test_gateway import client, load_service
-
-
-@pytest.fixture
-def gateway():
-    return load_service("gateway")
+from gateway_support import app_with_lifespan, client, make_settings
 
 
 @pytest.mark.asyncio
-async def test_metrics_limit_untrusted_labels_and_record_duration(gateway):
-    async with client(gateway.app) as c:
+async def test_metrics_limit_untrusted_labels_and_record_duration():
+    async with app_with_lifespan() as app, client(app) as c:
         await c.get(
             "/unknown-secret?token=query-secret", headers={"x-secret": "header-secret"}
         )
@@ -38,9 +33,7 @@ async def test_metrics_limit_untrusted_labels_and_record_duration(gateway):
 
 
 @pytest.mark.asyncio
-async def test_readiness_metrics_track_each_dependency_and_timeout(
-    gateway, monkeypatch
-):
+async def test_readiness_metrics_track_each_dependency_and_timeout(monkeypatch):
     async def ok():
         return True
 
@@ -48,10 +41,11 @@ async def test_readiness_metrics_track_each_dependency_and_timeout(
         await asyncio.sleep(1)
         return True
 
-    monkeypatch.setattr(gateway, "INTERNAL_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(gateway, "check_redis", ok)
-    monkeypatch.setattr(gateway, "check_ml", slow)
-    async with client(gateway.app) as c:
+    settings = make_settings(internal_timeout_seconds=0.01)
+    async with app_with_lifespan(settings) as app, client(app) as c:
+        services = app.state.services
+        monkeypatch.setattr(services, "check_redis", ok)
+        monkeypatch.setattr(services, "check_ml", slow)
         assert (await c.get("/ready")).status_code == 503
         metrics = (await c.get("/metrics")).text
     assert (
@@ -65,7 +59,7 @@ async def test_readiness_metrics_track_each_dependency_and_timeout(
 
 
 @pytest.mark.asyncio
-async def test_concurrent_readiness_checks_count_both_results(gateway, monkeypatch):
+async def test_concurrent_readiness_checks_count_both_results(monkeypatch):
     started = asyncio.Event()
     release = asyncio.Event()
     calls = 0
@@ -82,9 +76,10 @@ async def test_concurrent_readiness_checks_count_both_results(gateway, monkeypat
     async def ok():
         return True
 
-    monkeypatch.setattr(gateway, "check_redis", redis_check)
-    monkeypatch.setattr(gateway, "check_ml", ok)
-    async with client(gateway.app) as c:
+    async with app_with_lifespan() as app, client(app) as c:
+        services = app.state.services
+        monkeypatch.setattr(services, "check_redis", redis_check)
+        monkeypatch.setattr(services, "check_ml", ok)
         first = asyncio.create_task(c.get("/ready"))
         await started.wait()
         assert (await c.get("/ready")).status_code == 200
@@ -107,9 +102,9 @@ async def test_concurrent_readiness_checks_count_both_results(gateway, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_structured_logs_never_include_request_data(gateway, caplog):
+async def test_structured_logs_never_include_request_data(caplog):
     with caplog.at_level(logging.INFO, logger="gateway.observability"):
-        async with client(gateway.app) as c:
+        async with app_with_lifespan() as app, client(app) as c:
             await c.post(
                 "/v1/chat/completions?token=query-secret",
                 headers={"authorization": "Bearer header-secret"},
@@ -133,17 +128,19 @@ async def test_structured_logs_never_include_request_data(gateway, caplog):
 
 
 @pytest.mark.asyncio
-async def test_unhandled_exception_is_logged_without_exception_details(gateway, caplog):
-    @gateway.app.get("/failure")
-    async def failure():
-        raise RuntimeError("exception-secret")
-
+async def test_unhandled_exception_is_logged_without_exception_details(caplog):
     with caplog.at_level(logging.INFO, logger="gateway.observability"):
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=gateway.app, raise_app_exceptions=False),
-            base_url="http://test",
-        ) as c:
-            assert (await c.get("/failure")).status_code == 500
+        async with app_with_lifespan() as app:
+
+            @app.get("/failure")
+            async def failure():
+                raise RuntimeError("exception-secret")
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                base_url="http://test",
+            ) as c:
+                assert (await c.get("/failure")).status_code == 500
     assert "exception-secret" not in caplog.text
     assert any(
         json.loads(r.getMessage())["status"] == 500

@@ -26,7 +26,29 @@ async def test_ml_mock_endpoints(ml):
             assert response.status_code == 200
             assert response.json()["mock"] is True
             if path.endswith("embeddings"):
-                assert response.json()["embedding"] == []
+                embedding = response.json()["embedding"]
+                assert len(embedding) == 312
+                assert sum(value * value for value in embedding) == pytest.approx(1.0)
             else:
-                assert response.json()["detected"] is None
+                assert response.json()["detected"] is False
+                assert response.json()["mock"] is True
+                assert "heuristic" in response.json()["detail"].lower()
             assert (await client.post(path, json={})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_ml_batch_embeddings_are_normalized_and_deterministic(ml):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=ml.app), base_url="http://test"
+    ) as client:
+        first = await client.post("/v1/embeddings", json={"texts": ["alpha", "beta"]})
+        second = await client.post("/v1/embeddings", json={"texts": ["alpha", "beta"]})
+    assert first.status_code == 200
+    payload = first.json()
+    assert payload["mock"] is True
+    assert len(payload["embeddings"]) == 2
+    assert payload["embeddings"] == second.json()["embeddings"]
+    assert all(
+        sum(value * value for value in vector) == pytest.approx(1.0)
+        for vector in payload["embeddings"]
+    )

@@ -4,7 +4,8 @@ Run from any directory: `python3 scripts/integration/compose_scenarios.py` (when
 invoked from the repository root). Requires Python 3, Docker Engine and Compose
 v2 with access to the images/build dependencies. The test builds and starts the
 real stack under a random Compose project, with a random gateway host port and a
-project-owned Redis volume. It checks health/readiness, chat 501, ML mock
+project-owned Redis volume. It checks health/readiness, the gateway mock chat
+contract and headers, ML mock
 contracts, then stops and restores Redis and ML in turn. Cleanup removes only
 that project's containers, network and volumes,
 including after ordinary failures and SIGINT/SIGTERM. SIGKILL, host failure or

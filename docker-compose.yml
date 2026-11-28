@@ -56,6 +56,10 @@ services:
     environment:
       ML_INFERENCE_MODE: "${ML_INFERENCE_MODE:-mock}"
       ONNX_MODEL_PATH: "${ONNX_MODEL_PATH:-/app/synthetic.onnx}"
+      EMBEDDING_MODE: "${EMBEDDING_MODE:-mock}"
+      EMBEDDING_MODEL_PATH: "${EMBEDDING_MODEL_PATH:-}"
+      EMBEDDING_TOKENIZER_PATH: "${EMBEDDING_TOKENIZER_PATH:-}"
+      EMBEDDING_MODEL_NAME: "${EMBEDDING_MODEL_NAME:-}"
     expose:
       - "8001"
     healthcheck:
@@ -78,6 +82,18 @@ services:
       REDIS_URL: "${REDIS_URL:-redis://redis:6379/0}"
       ML_INFERENCE_URL: "${ML_INFERENCE_URL:-http://ml-inference:8001}"
       INTERNAL_TIMEOUT_SECONDS: "${INTERNAL_TIMEOUT_SECONDS:-2}"
+      LLM_UPSTREAM_MODE: "${LLM_UPSTREAM_MODE:-mock}"
+      LLM_UPSTREAM_URL: "${LLM_UPSTREAM_URL:-https://api.openai.com/v1/chat/completions}"
+      LLM_UPSTREAM_API_KEY: "${LLM_UPSTREAM_API_KEY:-}"
+      LLM_UPSTREAM_TIMEOUT_SECONDS: "${LLM_UPSTREAM_TIMEOUT_SECONDS:-30}"
+      SECURITY_STAGE_TIMEOUT_MS: "${SECURITY_STAGE_TIMEOUT_MS:-150}"
+      MAX_REQUEST_BODY_BYTES: "${MAX_REQUEST_BODY_BYTES:-131072}"
+      ENABLE_MOCK_TRIGGERS: "${ENABLE_MOCK_TRIGGERS:-true}"
+      ALLOW_HEADER_GROUP_OVERRIDE: "${ALLOW_HEADER_GROUP_OVERRIDE:-false}"
+      ADMIN_API_TOKEN: "${ADMIN_API_TOKEN:-}"
+      POLICIES_FILE: "${POLICIES_FILE:-/app/config/default_policies.yaml}"
+      GUARDRAILS_UPDATE_CHANNEL: "${GUARDRAILS_UPDATE_CHANNEL:-policies:updates}"
+      POLICY_CACHE_TTL_SECONDS: "${POLICY_CACHE_TTL_SECONDS:-10}"
     depends_on:
       redis:
         condition: service_healthy

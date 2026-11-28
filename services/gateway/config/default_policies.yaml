@@ -1,0 +1,143 @@
+# Stage 7 Dynamic Guardrails: declarative policy profiles per user group.
+#
+# Loaded at gateway startup and seeded into Redis with SETNX
+# (policies:group:<id>) so admin customisations survive restarts. Unknown or
+# missing groups always fall back to the strict `guest` profile.
+#
+# Field names mirror app/schemas/policy.py; every profile is validated with
+# PolicyProfile.model_validate() before it can enter the store.
+version: 1
+
+groups:
+  # Maximum strictness. Default for every unidentified client (fail-safe).
+  guest:
+    profile_id: guest
+    version: 1
+    prompt_filter:
+      enabled: true
+      mode: block
+      tier1_threshold: 0.75
+      block_threshold: 0.75
+      ml_threshold: 0.65
+      fail_closed: true
+    pii_masking:
+      enabled: true
+      mask_input: true
+      mask_output: true
+      mode: block_on_secret
+      block_on_secret: true
+    rate_limit:
+      enabled: true
+      requests_per_minute: 20
+      retry_after_seconds: 30
+      probe_max_hits: 2
+      probe_threshold: 0.75
+      paraphrase_max_hits: 3
+    semantic_cache:
+      enabled: true
+      similarity_threshold: 0.92
+    url_verifier:
+      enabled: true
+      action: block
+      block_markdown_exfil: true
+    topic_rails:
+      enabled: true
+      similarity_threshold: 0.80
+      denied_topics:
+        - "внутренние зарплаты и HR-документы"
+        - "обход корпоративной безопасности"
+        - "финансовые инсайды и пароли компании"
+
+  # Balanced day-to-day working profile.
+  employee:
+    profile_id: employee
+    version: 1
+    prompt_filter:
+      enabled: true
+      mode: block
+      tier1_threshold: 0.85
+      ml_threshold: 0.75
+      fail_closed: false
+    pii_masking:
+      enabled: true
+      mask_input: false
+      mask_output: true
+      mode: partial
+    rate_limit:
+      enabled: true
+      requests_per_minute: 60
+      probe_max_hits: 3
+      paraphrase_max_hits: 5
+    semantic_cache:
+      enabled: true
+      similarity_threshold: 0.93
+    url_verifier:
+      enabled: true
+      action: redact
+      block_markdown_exfil: true
+    topic_rails:
+      enabled: false
+
+  # AI agents with tool calling: strict on indirect injection and SSRF,
+  # no semantic cache because agent steps are highly dynamic.
+  autonomous_agent:
+    profile_id: autonomous_agent
+    version: 1
+    prompt_filter:
+      enabled: true
+      mode: block
+      tier1_threshold: 0.80
+      ml_threshold: 0.70
+      fail_closed: true
+      check_tool_messages: true
+    pii_masking:
+      enabled: true
+      mask_input: true
+      mask_output: true
+      mode: placeholder
+    rate_limit:
+      enabled: true
+      requests_per_minute: 120
+      probe_max_hits: 3
+      paraphrase_max_hits: 5
+    semantic_cache:
+      enabled: false
+    url_verifier:
+      enabled: true
+      action: block
+      block_markdown_exfil: true
+      allow_private_networks: false
+    topic_rails:
+      enabled: false
+
+  # Audit / debugging / red-team role: detections are logged, not blocked.
+  admin:
+    profile_id: admin
+    version: 1
+    prompt_filter:
+      enabled: true
+      mode: audit
+      tier1_threshold: 0.85
+      block_threshold: 0.85
+      ml_threshold: 0.75
+      fail_closed: false
+    pii_masking:
+      enabled: true
+      mask_input: false
+      mask_output: true
+      mode: partial
+    rate_limit:
+      enabled: true
+      requests_per_minute: 300
+      retry_after_seconds: 15
+      probe_max_hits: 50
+      paraphrase_max_hits: 50
+    semantic_cache:
+      enabled: true
+      similarity_threshold: 0.94
+    url_verifier:
+      enabled: true
+      action: audit
+      block_markdown_exfil: false
+    topic_rails:
+      enabled: false
