@@ -90,7 +90,8 @@ async def test_chat_accepts_valid_key_and_pins_group():
             headers={"X-API-Key": VALID_KEY, "X-User-Group": "admin"},
             json={"messages": [{"role": "user", "content": "hello"}]},
         )
-    assert response.status_code in {200, 403}
+    # A valid key can still encounter fail-closed ML unavailability.
+    assert response.status_code in {200, 403, 503}
     assert response.status_code != 401
     if response.status_code == 200:
         assert response.json()["object"] == "chat.completion"

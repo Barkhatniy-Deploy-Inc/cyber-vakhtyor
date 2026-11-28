@@ -1,3 +1,4 @@
+import asyncio
 import sys
 from pathlib import Path
 
@@ -107,6 +108,67 @@ async def test_ml_detection_and_fail_closed_timeout():
     decision = await PromptFilterService(SlowML(), timeout=0.001).check(clean)
     assert decision.action == "block"
     assert decision.reason == "ml_unavailable_fail_closed"
+
+
+@pytest.mark.asyncio
+async def test_ml_checks_history_sequentially_and_blocks_attack():
+    class CountingML:
+        def __init__(self):
+            self.active = 0
+            self.max_active = 0
+            self.seen = []
+
+        async def detect_prompt_injection(self, text):
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            self.seen.append(text)
+            try:
+                await asyncio.sleep(0)
+                return text == "suspicious historical message"
+            finally:
+                self.active -= 1
+
+    client = CountingML()
+    ctx = GatewayContext(
+        request_id="history",
+        request={
+            "messages": [
+                {"role": "user", "content": "First message"},
+                {"role": "user", "content": "Suspicious historical message"},
+                {"role": "user", "content": "Latest message"},
+            ]
+        },
+    )
+    decision = await PromptFilterService(client).check(ctx)
+    assert client.max_active == 1
+    assert client.seen == [
+        "first message",
+        "suspicious historical message",
+        "latest message",
+    ]
+    assert (decision.action, decision.reason) == ("block", "ml_attack")
+
+
+@pytest.mark.asyncio
+async def test_ml_timeout_applies_to_all_messages_together():
+    class SlowML:
+        async def detect_prompt_injection(self, text):
+            await asyncio.sleep(0.04)
+            return False
+
+    ctx = GatewayContext(
+        request_id="total-timeout",
+        policy={"prompt_filter": {"fail_closed": True}},
+        request={
+            "messages": [
+                {"role": "user", "content": "First message"},
+                {"role": "user", "content": "Second message"},
+                {"role": "user", "content": "Third message"},
+            ]
+        },
+    )
+    decision = await PromptFilterService(SlowML(), timeout=0.07).check(ctx)
+    assert (decision.action, decision.reason) == ("block", "ml_unavailable_fail_closed")
 
 
 @pytest.mark.asyncio

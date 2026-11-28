@@ -59,21 +59,34 @@ class MLClient:
         return result if all(result) else None
 
     async def detect_prompt_injection(self, text: str) -> bool | None:
-        detected, _mock = await self.detect_prompt_injection_verdict(text)
+        detected, _mock, _score = await self.detect_prompt_injection_verdict(text)
         return detected
 
     async def detect_prompt_injection_verdict(
         self, text: str
-    ) -> tuple[bool | None, bool]:
-        """Return ``(detected, mock)``; ``None`` means unknown, not "safe"."""
+    ) -> tuple[bool | None, bool, float | None]:
+        """Return ``(detected, mock, score)``; ``None`` means unknown.
+
+        The score is optional for compatibility with older inference services.
+        When supplied, it must be a finite number in the classifier's [0, 1]
+        range; malformed scores are represented as an unknown verdict.
+        """
 
         payload = await self._post("/v1/detect/prompt-injection", {"text": text})
         if payload is None:
-            return None, False
+            return None, False, None
         detected = payload.get("detected")
         if not isinstance(detected, bool):
-            return None, False
-        return detected, bool(payload.get("mock", False))
+            return None, False, None
+        score = payload.get("score")
+        if score is None:
+            return detected, bool(payload.get("mock", False)), None
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            return None, bool(payload.get("mock", False)), None
+        score = float(score)
+        if not 0.0 <= score <= 1.0:
+            return None, bool(payload.get("mock", False)), None
+        return detected, bool(payload.get("mock", False)), score
 
     async def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any] | None:
         try:

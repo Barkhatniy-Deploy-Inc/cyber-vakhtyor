@@ -58,15 +58,23 @@ class PromptFilterService:
             getattr(self.ml_client, "detect_prompt_injection_verdict", None)
             or self.ml_client.detect_prompt_injection
         )
+
+        async def detect_messages() -> list[Any]:
+            return [await detector(normalize_and_extract(text).text) for text in texts]
+
         try:
-            results = await asyncio.wait_for(
-                asyncio.gather(
-                    *(detector(normalize_and_extract(text).text) for text in texts)
-                ),
-                self.timeout,
-            )
+            results = await asyncio.wait_for(detect_messages(), self.timeout)
             verdicts = [self._as_verdict(result) for result in results]
-            if any(detected is True for detected, _ in verdicts):
+            ml_threshold = float(getattr(policy, "ml_threshold", 0.75))
+            evaluated = [
+                (
+                    self._evaluate_verdict(detected, score, ml_threshold),
+                    mock,
+                    score,
+                )
+                for detected, mock, score in verdicts
+            ]
+            if any(detected is True for detected, _, _ in evaluated):
                 action = (
                     "audit" if getattr(policy, "mode", "block") == "audit" else "block"
                 )
@@ -74,10 +82,17 @@ class PromptFilterService:
                     module="prompt_filter",
                     action=action,
                     reason="ml_attack",
-                    score=float(getattr(policy, "ml_threshold", 0.75)),
+                    score=max(
+                        (
+                            score
+                            for detected, _, score in evaluated
+                            if detected is True and score is not None
+                        ),
+                        default=None,
+                    ),
                     http_status=403 if action == "block" else None,
                 )
-            if any(detected is None for detected, _ in verdicts):
+            if any(detected is None for detected, _, _ in evaluated):
                 # Unknown is not a safe verdict (BE-2): fail closed when the
                 # policy demands it, otherwise keep the tier1 signal and mark
                 # the decision as degraded instead of a plain allow.
@@ -113,7 +128,7 @@ class PromptFilterService:
                     score=best.score if best else 0.0,
                     metadata={"degraded": "ml_unknown"},
                 )
-            if any(mock for _, mock in verdicts):
+            if any(mock for _, mock, _ in evaluated):
                 # A mock/heuristic classifier is not real protection: its
                 # "clean" answer must not look like a verified allow.
                 return SecurityDecision(
@@ -141,10 +156,33 @@ class PromptFilterService:
         return SecurityDecision(module="prompt_filter", action="allow", reason="clean")
 
     @staticmethod
-    def _as_verdict(result: Any) -> tuple[bool | None, bool]:
-        """Normalise ``bool | None | (bool | None, mock)`` into a verdict pair."""
+    def _as_verdict(result: Any) -> tuple[bool | None, bool, float | None]:
+        """Normalise old and new detector response shapes."""
 
         if isinstance(result, tuple):
+            if len(result) == 3:
+                detected, mock, score = result
+                return (
+                    (detected if isinstance(detected, bool) else None),
+                    bool(mock),
+                    score,
+                )
+            if len(result) != 2:
+                return None, False, None
             detected, mock = result
-            return (detected if isinstance(detected, bool) else None), bool(mock)
-        return (result if isinstance(result, bool) else None), False
+            return (detected if isinstance(detected, bool) else None), bool(mock), None
+        return (result if isinstance(result, bool) else None), False, None
+
+    @staticmethod
+    def _evaluate_verdict(
+        detected: bool | None, score: float | None, threshold: float
+    ) -> bool | None:
+        if detected is None:
+            return None
+        if score is None:
+            return detected
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            return None
+        if not 0.0 <= score <= 1.0:
+            return None
+        return float(score) >= threshold

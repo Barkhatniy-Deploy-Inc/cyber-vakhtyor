@@ -88,15 +88,17 @@ npm run dev
 `GATEWAY_DEV_URL=http://127.0.0.1:<порт>` при запуске Vite. Эту переменную
 читает сервер Vite для проксирования. Тесты чата запускаются через `npm test`.
 
-Переменные Tooken предназначены для backend-интеграции в Gateway. Mock-демо
-готово к запуску. Для подключения Tooken Club нужны
-[backend-задача #3](https://github.com/Barkhatniy-Deploy-Inc/cyber-vakhtyor/issues/3)
-и подтверждённые владельцем Tooken формат запроса и ответа, URL, модель и
-заголовок авторизации. Токен хранится в серверном окружении Gateway.
+Переменные Tooken настраивают backend Gateway; токен хранится только в его
+серверном окружении, не во frontend. Для реального подключения нужны подтверждённые
+владельцем Tooken совместимый формат API, HTTPS URL, модель и токен. Задавайте
+секрет только в локальном `.env` или окружении, не коммитьте и не публикуйте его.
+Пока `TOOKEN_MODE` не задан, действуют `LLM_UPSTREAM_*` (по умолчанию mock).
+Явный `TOOKEN_MODE=mock` также включает mock, но перекрывает legacy-настройки;
+пустое значение не подходит — удалите строку или закомментируйте её.
 
-| Переменная | По умолчанию | Назначение после подключения |
+| Переменная | По умолчанию | Назначение |
 | --- | --- | --- |
-| `TOOKEN_MODE` | `mock` | `mock` для демо или `openai_compatible` для Tooken Club. |
+| `TOOKEN_MODE` | не задан | `mock` или `openai_compatible`; при задании перекрывает `LLM_UPSTREAM_*`. |
 | `TOOKEN_API_URL` | пусто | URL эндпоинта Tooken Club. |
 | `TOOKEN_API_TOKEN` | пусто | Серверный токен Tooken Club. |
 | `TOOKEN_MODEL` | пусто | Идентификатор модели Tooken Club. |
@@ -182,12 +184,13 @@ Compose читает `.env` из корня проекта; переменные
 | `FRONTEND_PORT` | `8081` | Порт React-чата на `127.0.0.1` хоста. |
 | `REDIS_URL` | `redis://redis:6379/0` | Адрес Redis для gateway. |
 | `ML_INFERENCE_URL` | `http://ml-inference:8001` | Адрес ML inference для gateway. |
-| `INTERNAL_TIMEOUT_SECONDS` | `2` | Таймаут в секундах для проверок зависимостей gateway. |
+| `INTERNAL_TIMEOUT_SECONDS` | `2` (`4` в `.env.example`) | Таймаут внутренних запросов gateway в секундах. |
+| `PROMPT_FILTER_TIMEOUT_SECONDS` | `0.15` (`3` в `.env.example`) | Таймаут обращения Prompt Filter к детектору в секундах. |
 | `LLM_UPSTREAM_MODE` | `mock` | `mock` — детерминированный ответ; `openai_compatible` — проксирование во внешний эндпоинт. |
 | `LLM_UPSTREAM_URL` | `https://api.openai.com/v1/chat/completions` | URL OpenAI-совместимого эндпоинта для режима `openai_compatible`. |
 | `LLM_UPSTREAM_API_KEY` | пусто | Bearer-ключ upstream LLM; не коммитьте реальное значение. |
 | `LLM_UPSTREAM_TIMEOUT_SECONDS` | `30` | Таймаут запроса к upstream LLM; при превышении gateway отвечает `504`. |
-| `SECURITY_STAGE_TIMEOUT_MS` | `150` | Бюджет времени на шаги проверки в миллисекундах. |
+| `SECURITY_STAGE_TIMEOUT_MS` | `150` (`5000` в `.env.example`) | Бюджет времени на шаги проверки в миллисекундах. |
 | `MAX_REQUEST_BODY_BYTES` | `131072` | Максимальный размер тела chat-запроса; превышение даёт `413`. |
 | `ENABLE_MOCK_TRIGGERS` | `true` | Разрешает специальные `[[mock:*]]`-маркеры для воспроизводимых демо mock-ответов. |
 | `ML_INFERENCE_MODE` | `mock` | `mock` либо `onnx` для проверки синтетической фикстуры. |
@@ -237,6 +240,58 @@ ML endpoints доступны из сети Compose по `http://ml-inference:80
 
 ## Модели и Redis Stack
 
+### Локальный DeBERTa для prompt injection
+
+По умолчанию `PROMPT_INJECTION_MODE=mock`; модель не скачивается автоматически,
+обычному `docker compose up` каталог модели не нужен. Для реального CPU-инференса
+вручную скачайте закреплённую ревизию (~750 МБ, Python 3 на хосте):
+
+```bash
+python3 scripts/download_deberta.py
+```
+
+Скрипт проверяет размеры и SHA-256 и сохраняет файлы в
+`models/deberta-v3-base-prompt-injection-v2/onnx/`. Для реального запуска из
+корня проекта используйте отдельный override через stdin; bind доступен только
+для чтения и требует уже существующего каталога:
+
+```bash
+PROMPT_INJECTION_MODE=real PROMPT_FILTER_TIMEOUT_SECONDS=3 \
+  INTERNAL_TIMEOUT_SECONDS=4 SECURITY_STAGE_TIMEOUT_MS=5000 \
+  PROMPT_INJECTION_MODEL_PATH=/models/deberta/onnx/model.onnx \
+  PROMPT_INJECTION_TOKENIZER_PATH=/models/deberta/onnx/tokenizer.json \
+  PROMPT_INJECTION_CONFIG_PATH=/models/deberta/onnx/config.json \
+  docker compose -f docker-compose.yml -f - up -d --build --wait <<'YAML'
+services:
+  ml-inference:
+    mem_limit: 3g
+    volumes:
+      - type: bind
+        source: ./models/deberta-v3-base-prompt-injection-v2
+        target: /models/deberta
+        read_only: true
+        bind:
+          create_host_path: false
+YAML
+```
+
+Пути внутри контейнера: `/models/deberta/onnx/model.onnx`,
+`/models/deberta/onnx/tokenizer.json`, `/models/deberta/onnx/config.json`;
+они задаются соответственно через `PROMPT_INJECTION_MODEL_PATH`,
+`PROMPT_INJECTION_TOKENIZER_PATH`, `PROMPT_INJECTION_CONFIG_PATH`.
+`PROMPT_INJECTION_THRESHOLD` по умолчанию `0.5`,
+`PROMPT_INJECTION_TIMEOUT_SECONDS` — `10`,
+`PROMPT_INJECTION_MAX_CONCURRENCY` — `2`. Реальная модель потребляет значительно
+больше памяти, чем mock: override увеличивает лимит ML с `1g` до `3g`. Измеренные
+1.24 GiB — снимок потребления, **не пиковое значение**; потребность зависит от
+платформы и нагрузки. Время расчёта score зависит от CPU и нагрузки, поэтому
+указанные таймауты — отправная точка, а не гарантия: при необходимости настройте
+их и выделенную Docker память. Холодный запуск может быть медленным.
+Healthcheck проверяет liveness, а не загрузку модели: проверяйте `/ready` отдельно.
+Даже при готовом реальном детекторе общая readiness остаётся `degraded` из-за
+mock embeddings (и других mock-компонентов).
+Это экспериментальный детектор, а не гарантия защиты.
+
 `MODEL_NAME` и `MODEL_PATH` зарезервированы, но не выбирают и не загружают модель.
 Настоящего embedding provider нет.
 `EmbeddingProvider` — лишь интерфейс для будущей реализации; `POST /v1/embeddings` возвращает фиксированный
@@ -244,8 +299,8 @@ mock. Для реальной модели потребуется отдельн
 модель и её веса, зависимости и необходимые ресурсы; простое изменение `.env`
 не включает инференс. `ML_INFERENCE_MODE=onnx` включает отдельную проверку
 синтетического арифметического графа на CPU: `/v1/onnx/check` должен вернуть
-`[2.0, 4.0, 6.0]`. Это не модель безопасности; embedding и detection остаются
-mock. При ошибке модели ONNX readiness возвращает 503 без перехода на mock.
+`[2.0, 4.0, 6.0]`. Это не модель безопасности; embedding остаётся mock, а
+детектор настраивается отдельно. При ошибке модели ONNX readiness возвращает 503 без перехода на mock.
 Фикстура не входит в образ. При обычном запуске с `ML_INFERENCE_MODE=onnx`
 без runtime mount путь `/app/synthetic.onnx` отсутствует, и ML `/ready` и
 `/v1/onnx/check` возвращают 503; gateway `/ready` тоже будет не готов. Docker

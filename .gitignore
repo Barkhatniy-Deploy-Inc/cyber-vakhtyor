@@ -8,3 +8,6 @@ __pycache__/
 .venv/
 *.log
 .DS_Store
+models/multilingual-e5-small/
+models/deberta/
+models/deberta-v3-base-prompt-injection-v2/

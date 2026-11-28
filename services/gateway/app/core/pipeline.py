@@ -85,6 +85,9 @@ class SecurityPipeline:
         background_tasks: BackgroundTasks | None = None,
     ) -> PipelineResult:
         t_start = time.perf_counter()
+        resolver = getattr(self.llm_client, "resolve_model", None)
+        if resolver is not None:
+            resolver(ctx)
         await self._resolve_policy(ctx)
 
         blocked = await self._pre_llm(ctx, t_start, background_tasks)
@@ -160,7 +163,7 @@ class SecurityPipeline:
             self._record_stage(ctx, "pre_llm", start, "blocked")
             return await self._finish(
                 ctx,
-                status_code=403,
+                status_code=prompt_decision.http_status or 403,
                 body=openai_error(
                     "Request blocked by security policy",
                     error_type="security_error",
@@ -297,10 +300,14 @@ class SecurityPipeline:
             )
             if not prompt_enabled:
                 return None
+            fail_closed = ctx.policy.prompt_filter.fail_closed
             decision = SecurityDecision(
                 module="prompt_filter",
-                action="audit",
-                reason="stage_timeout_fail_open",
+                action="block" if fail_closed else "audit",
+                reason="stage_timeout_fail_closed"
+                if fail_closed
+                else "stage_timeout_fail_open",
+                http_status=503 if fail_closed else None,
                 metadata={"degraded": "stage_timeout"},
             )
             ctx.add_decision(decision)

@@ -1,21 +1,12 @@
 """Embedding providers for ``ml-inference``.
 
-The deterministic mock is always available and is used by unit tests, local
-Compose runs, and any deployment that has not mounted a model.  The optional
-ONNX provider runs a CPU-only sentence-embedding graph and applies L2
-normalization so the gateway can use a single dot product for cosine
-similarity.
-
-A real model should be paired with its HuggingFace ``tokenizer.json``.  If the
-optional ``tokenizers`` package is not installed, the provider still works with
-compatible test graphs by using a deterministic hash tokenizer; a production
-deployment must install ``tokenizers`` and provide ``tokenizer.json``.
+The mock is deterministic. The real provider requires a multilingual-e5-small
+ONNX graph and its HuggingFace tokenizer and runs exclusively on CPU.
 """
 
 from __future__ import annotations
 
 import hashlib
-import logging
 import math
 import re
 from collections.abc import Sequence
@@ -24,9 +15,8 @@ from typing import Any, Protocol
 
 import numpy as np
 
-logger = logging.getLogger("ml_inference.embeddings")
-
 MOCK_DIMENSION = 312
+E5_DIMENSION = 384
 MODEL_NAME = "deterministic-hash-embedding-v1"
 _TOKEN_RE = re.compile(r"[0-9A-Za-zА-Яа-яЁё_]+", re.UNICODE)
 
@@ -106,7 +96,7 @@ MockEmbeddingProvider = DeterministicMockEmbeddingProvider
 
 
 class OnnxEmbeddingProvider:
-    """CPU ONNX sentence-embedding provider with mean/CLS pooling."""
+    """CPU multilingual-e5-small provider using query embeddings."""
 
     mock = False
 
@@ -117,23 +107,23 @@ class OnnxEmbeddingProvider:
         *,
         dimension: int = 0,
         model_name: str | None = None,
-        max_length: int = 128,
+        max_length: int = 512,
         pooling: str = "mean",
         session: Any | None = None,
         tokenizer: Any | None = None,
     ) -> None:
         self.model_name = model_name or Path(model_path).stem
-        self.max_length = max(1, int(max_length))
-        self.pooling = pooling if pooling in {"mean", "cls"} else "mean"
-        self.dimension = max(0, int(dimension or 0))
+        self.max_length = min(512, max(1, int(max_length)))
+        self.pooling = "mean"
+        self.dimension = E5_DIMENSION
         if session is None:
+            path = Path(model_path)
+            if not model_path or not path.is_file():
+                raise FileNotFoundError(f"model not found: {model_path}")
             try:
                 import onnxruntime as ort
             except Exception as exc:  # pragma: no cover - depends on runtime
                 raise RuntimeError("onnxruntime is unavailable") from exc
-            path = Path(model_path)
-            if not path.is_file():
-                raise FileNotFoundError(f"model not found: {path}")
             session = ort.InferenceSession(
                 str(path), providers=["CPUExecutionProvider"]
             )
@@ -147,24 +137,32 @@ class OnnxEmbeddingProvider:
         self._tokenizer = (
             tokenizer if tokenizer is not None else self._load_tokenizer(tokenizer_path)
         )
+        self._tokenizer.enable_truncation(max_length=self.max_length)
+        padding = getattr(self._tokenizer, "padding", None)
+        self._pad_id = padding.get("pad_id") if isinstance(padding, dict) else None
+        if self._pad_id is None:
+            for token in ("<pad>", "[PAD]"):
+                self._pad_id = self._tokenizer.token_to_id(token)
+                if self._pad_id is not None:
+                    break
+        if self._pad_id is None:
+            raise ValueError("tokenizer does not define a padding token")
 
     @staticmethod
-    def _load_tokenizer(tokenizer_path: str | Path | None) -> Any | None:
+    def _load_tokenizer(tokenizer_path: str | Path | None) -> Any:
         if not tokenizer_path:
-            return None
+            raise ValueError("tokenizer.json is required for ONNX embeddings")
         path = Path(tokenizer_path)
         if not path.is_file():
-            return None
+            raise FileNotFoundError(f"tokenizer not found: {path}")
         try:
             from tokenizers import Tokenizer
-        except Exception:  # noqa: BLE001 - tokenizer is an optional dependency
-            return None
+        except ImportError as exc:
+            raise RuntimeError("tokenizers is unavailable") from exc
         try:
-            tokenizer = Tokenizer.from_file(str(path))
-            tokenizer.enable_truncation(max_length=128)
-            return tokenizer
-        except Exception:  # noqa: BLE001 - malformed optional tokenizer
-            return None
+            return Tokenizer.from_file(str(path))
+        except Exception as exc:
+            raise ValueError(f"failed to load tokenizer: {path}") from exc
 
     async def embed(self, text: str) -> list[float]:
         vectors = await self.embed_batch([text])
@@ -184,63 +182,38 @@ class OnnxEmbeddingProvider:
                 feeds[name] = np.zeros_like(input_ids)
         outputs = self._session.run(None, feeds)
         embedding = self._select_output(outputs)
-        if embedding.ndim == 3:
-            embedding = self._pool(embedding, attention_mask)
-        if embedding.ndim != 2 or embedding.shape[0] != len(texts):
+        if (
+            embedding.ndim != 3
+            or embedding.shape[:2] != input_ids.shape
+            or embedding.shape[2] != E5_DIMENSION
+        ):
             raise ValueError("embedding model returned an unexpected shape")
-        self.dimension = int(embedding.shape[1])
+        embedding = self._pool(embedding, attention_mask)
+        if not np.isfinite(embedding).all():
+            raise ValueError("embedding model returned non-finite values")
         return [l2_normalize(row).tolist() for row in embedding]
 
     embed_many = embed_batch
 
     def _encode_batch(self, texts: list[str]) -> tuple[np.ndarray, np.ndarray]:
-        if self._tokenizer is not None:
-            encodings = self._tokenizer.encode_batch(texts)
-            rows = [list(encoding.ids) for encoding in encodings]
-            masks = [list(encoding.attention_mask) for encoding in encodings]
-        else:
-            rows, masks = [], []
-            for text in texts:
-                ids = self._hash_ids(text)
-                rows.append(ids)
-                masks.append([1] * len(ids))
+        encodings = self._tokenizer.encode_batch([f"query: {text}" for text in texts])
+        rows = [list(encoding.ids) for encoding in encodings]
+        masks = [list(encoding.attention_mask) for encoding in encodings]
         width = max(len(row) for row in rows)
-        padded_ids = [row + [0] * (width - len(row)) for row in rows]
+        padded_ids = [row + [self._pad_id] * (width - len(row)) for row in rows]
         padded_masks = [mask + [0] * (width - len(mask)) for mask in masks]
         return (
             np.asarray(padded_ids, dtype=np.int64),
             np.asarray(padded_masks, dtype=np.int64),
         )
 
-    def _hash_ids(self, text: str) -> list[int]:
-        token_ids = []
-        for token in _TOKEN_RE.findall((text or "").lower()):
-            digest = hashlib.blake2b(token.encode("utf-8"), digest_size=4).digest()
-            token_ids.append(1 + int.from_bytes(digest, "big") % 30_000)
-        token_ids = token_ids[: self.max_length - 2]
-        return [101, *token_ids, 102]
-
     def _select_output(self, outputs: Sequence[Any]) -> np.ndarray:
-        selected: Any | None = None
         for name, output in zip(self._output_names, outputs):
-            if name in {"sentence_embedding", "embeddings", "pooler_output"}:
-                selected = output
-                break
-        if selected is None:
-            for output in outputs:
-                array = np.asarray(output)
-                if array.ndim in {2, 3}:
-                    selected = output
-                    break
-        if selected is None:
-            selected = outputs[0]
-        return np.asarray(selected, dtype=np.float32)
+            if name == "last_hidden_state":
+                return np.asarray(output, dtype=np.float32)
+        raise ValueError("embedding model has no last_hidden_state output")
 
     def _pool(self, hidden: np.ndarray, attention_mask: np.ndarray) -> np.ndarray:
-        if self.pooling == "cls":
-            return hidden[:, 0, :]
-        if hidden.shape[1] != attention_mask.shape[1]:
-            return hidden.mean(axis=1)
         mask = attention_mask.astype(np.float32)[:, :, None]
         summed = np.sum(hidden * mask, axis=1)
         counts = np.maximum(mask.sum(axis=1), 1.0)
@@ -254,29 +227,20 @@ def create_embedding_provider(
     tokenizer_path: str = "",
     dimension: int = MOCK_DIMENSION,
     model_name: str | None = None,
-    max_length: int = 128,
+    max_length: int = 512,
     pooling: str = "mean",
 ) -> EmbeddingProvider:
-    """Create the ONNX provider when configured, else the deterministic mock."""
+    """Create the requested provider; ONNX configuration errors are fatal."""
 
-    if str(mode).lower() == "onnx" and model_path:
-        path = Path(model_path)
-        if path.is_file():
-            try:
-                return OnnxEmbeddingProvider(
-                    path,
-                    tokenizer_path or None,
-                    dimension=dimension,
-                    model_name=model_name,
-                    max_length=max_length,
-                    pooling=pooling,
-                )
-            except Exception:  # noqa: BLE001 - optional model degrades to mock
-                logger.warning(
-                    '{"event":"embedding_model_unavailable","fallback":"mock"}'
-                )
-        else:
-            logger.warning('{"event":"embedding_model_missing","fallback":"mock"}')
+    if str(mode).lower() in {"onnx", "real"}:
+        return OnnxEmbeddingProvider(
+            model_path,
+            tokenizer_path or None,
+            dimension=dimension,
+            model_name=model_name,
+            max_length=max_length,
+            pooling=pooling,
+        )
     return DeterministicMockEmbeddingProvider(dimension=dimension)
 
 

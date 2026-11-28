@@ -26,13 +26,13 @@ async def test_deterministic_embeddings_are_stable_and_normalized():
     assert np.linalg.norm(batch[1]) == pytest.approx(1.0)
 
 
-def test_factory_uses_deterministic_mock_without_configured_model():
-    provider = embedding_module.create_embedding_provider(mode="onnx", model_path="")
+def test_factory_uses_deterministic_mock_when_mock_mode_is_explicit():
+    provider = embedding_module.create_embedding_provider(mode="mock", model_path="")
     assert provider.mock is True
 
 
-def test_factory_onnx_missing_path_falls_back_to_mock(tmp_path):
-    provider = embedding_module.create_embedding_provider(
-        mode="onnx", model_path=str(tmp_path / "absent.onnx")
-    )
-    assert provider.mock is True
+def test_factory_onnx_missing_path_fails_explicitly(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        embedding_module.create_embedding_provider(
+            mode="onnx", model_path=str(tmp_path / "absent.onnx")
+        )

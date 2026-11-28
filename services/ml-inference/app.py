@@ -1,3 +1,5 @@
+import asyncio
+import math
 import os
 import re
 import sys
@@ -12,6 +14,11 @@ _SERVICE_DIR = str(Path(__file__).resolve().parent)
 if _SERVICE_DIR not in sys.path:
     sys.path.insert(0, _SERVICE_DIR)
 
+from providers.deberta_detector import (
+    DebertaPromptInjectionDetector,
+    DetectorUnavailable,
+    InputTooLong,
+)
 from providers.onnx_embeddings import create_embedding_provider
 
 
@@ -25,7 +32,7 @@ class DetectionProvider(Protocol):
     model_name: str
     detail: str
 
-    def detect(self, text: str) -> bool: ...
+    def detect(self, text: str) -> Any: ...
 
 
 class HeuristicDetectionProvider:
@@ -78,6 +85,9 @@ class PromptInjectionResponse(BaseModel):
     detected: Optional[bool]  # noqa: UP045 - Python 3.9
     mock: bool
     detail: str
+    score: float | None = None
+    threshold: float | None = None
+    model: str | None = None
 
 
 app = FastAPI(title="ML inference (mock endpoints and ONNX infrastructure check)")
@@ -85,13 +95,52 @@ MODE = os.getenv("ML_INFERENCE_MODE", "mock")
 MODEL_PATH = os.getenv("ONNX_MODEL_PATH", "")
 EMBEDDING_MODEL_PATH = os.getenv("EMBEDDING_MODEL_PATH", "")
 TOKENIZER_PATH = os.getenv("EMBEDDING_TOKENIZER_PATH", "")
-embedding_provider = create_embedding_provider(
-    mode=os.getenv("EMBEDDING_MODE", "mock"),
-    model_path=EMBEDDING_MODEL_PATH,
-    tokenizer_path=TOKENIZER_PATH,
-    model_name=os.getenv("EMBEDDING_MODEL_NAME"),
-)
-detection_provider: DetectionProvider = HeuristicDetectionProvider()
+EMBEDDING_PROVIDER_ERROR = ""
+try:
+    embedding_provider = create_embedding_provider(
+        mode=os.getenv("EMBEDDING_MODE", "mock"),
+        model_path=EMBEDDING_MODEL_PATH,
+        tokenizer_path=TOKENIZER_PATH,
+        model_name=os.getenv("EMBEDDING_MODEL_NAME"),
+    )
+except Exception as exc:  # noqa: BLE001 - real mode fails readiness, not import
+    EMBEDDING_PROVIDER_ERROR = type(exc).__name__
+    embedding_provider = None
+PROMPT_INJECTION_MODE = os.getenv("PROMPT_INJECTION_MODE", "mock").strip().lower()
+try:
+    PROMPT_INJECTION_TIMEOUT_SECONDS = float(
+        os.getenv("PROMPT_INJECTION_TIMEOUT_SECONDS", "10")
+    )
+    PROMPT_INJECTION_MAX_CONCURRENCY = int(
+        os.getenv("PROMPT_INJECTION_MAX_CONCURRENCY", "2")
+    )
+    if (
+        not math.isfinite(PROMPT_INJECTION_TIMEOUT_SECONDS)
+        or PROMPT_INJECTION_TIMEOUT_SECONDS <= 0
+        or PROMPT_INJECTION_MAX_CONCURRENCY < 1
+    ):
+        raise ValueError
+    PROMPT_INJECTION_THRESHOLD = float(os.getenv("PROMPT_INJECTION_THRESHOLD", "0.5"))
+    if not 0 <= PROMPT_INJECTION_THRESHOLD <= 1:
+        raise ValueError
+    DETECTOR_CONFIG_ERROR = ""
+except ValueError:
+    PROMPT_INJECTION_THRESHOLD = 0.5
+    PROMPT_INJECTION_TIMEOUT_SECONDS = 10
+    PROMPT_INJECTION_MAX_CONCURRENCY = 2
+    DETECTOR_CONFIG_ERROR = "detector_config_invalid"
+if PROMPT_INJECTION_MODE not in {"mock", "real"}:
+    DETECTOR_CONFIG_ERROR = "mode_invalid"
+if PROMPT_INJECTION_MODE == "real":
+    detection_provider: DetectionProvider = DebertaPromptInjectionDetector(
+        model_path=os.getenv("PROMPT_INJECTION_MODEL_PATH", ""),
+        tokenizer_path=os.getenv("PROMPT_INJECTION_TOKENIZER_PATH", ""),
+        config_path=os.getenv("PROMPT_INJECTION_CONFIG_PATH", ""),
+        threshold=PROMPT_INJECTION_THRESHOLD,
+        max_concurrency=PROMPT_INJECTION_MAX_CONCURRENCY,
+    )
+else:
+    detection_provider = HeuristicDetectionProvider()
 
 
 class CheckError(Exception):
@@ -106,20 +155,35 @@ def _component_status(name: str, provider: Any) -> dict[str, Any]:
         mode = "enforced"
     if mode not in {"enforced", "heuristic", "mock"}:
         mode = "mock" if mock else "unknown"
-    return {
+    status = {
         "name": name,
         "ok": True,
         "mode": mode,
         "mock": mock,
         "model": getattr(provider, "model_name", None),
     }
+    if hasattr(provider, "ready"):
+        status["ok"] = bool(provider.ready)
+        if not provider.ready:
+            status["detail"] = "detector unavailable"
+    return status
 
 
 def protection_status() -> dict[str, Any]:
     """Describe active protection components; mock is never reported enforced."""
 
     components = {
-        "embeddings": _component_status("embeddings", embedding_provider),
+        "embeddings": (
+            {
+                "name": "embeddings",
+                "ok": False,
+                "mode": "enforced",
+                "mock": False,
+                "detail": "embedding provider unavailable",
+            }
+            if embedding_provider is None
+            else _component_status("embeddings", embedding_provider)
+        ),
         "prompt_injection": _component_status("prompt_injection", detection_provider),
     }
     modes = {component["mode"] for component in components.values()}
@@ -136,6 +200,19 @@ def protection_status() -> dict[str, Any]:
         "ready": mode == "enforced",
         "components": components,
     }
+
+
+def detector_unavailable_response(category: str):
+    return JSONResponse(
+        status_code=503,
+        content={
+            "status": "unavailable",
+            "mock": False,
+            "detected": None,
+            "detail": "prompt-injection detector unavailable",
+            "category": category,
+        },
+    )
 
 
 def onnx_check():
@@ -222,6 +299,14 @@ async def health():
 
 @app.get("/ready")
 def ready():
+    if DETECTOR_CONFIG_ERROR:
+        return detector_unavailable_response(DETECTOR_CONFIG_ERROR)
+    if PROMPT_INJECTION_MODE == "real" and not getattr(
+        detection_provider, "ready", False
+    ):
+        return detector_unavailable_response(
+            getattr(detection_provider, "error", "model_load_failed")
+        )
     if MODE == "mock":
         return readiness_payload(
             "Mock readiness: deterministic demo components are active; "
@@ -253,6 +338,16 @@ def check_onnx():
 
 @app.post("/v1/embeddings", response_model=EmbeddingResponse)
 async def embeddings(request: EmbeddingRequest):
+    if embedding_provider is None:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unavailable",
+                "mock": False,
+                "detail": "embedding provider unavailable",
+                "category": "embedding_provider_init_failed",
+            },
+        )
     import time
 
     start = time.perf_counter()
@@ -279,8 +374,48 @@ async def detect_prompt_injection(request: PromptInjectionRequest):
     # classifier. The gateway Tier 1 filter remains the primary rule engine;
     # this endpoint must still return an explicit boolean so strict fail-closed
     # policies do not mistake configured mock mode for an outage.
+    if DETECTOR_CONFIG_ERROR:
+        return detector_unavailable_response(DETECTOR_CONFIG_ERROR)
+    try:
+        result = await asyncio.wait_for(
+            asyncio.to_thread(detection_provider.detect, request.text),
+            timeout=PROMPT_INJECTION_TIMEOUT_SECONDS,
+        )
+    except InputTooLong:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "unknown",
+                "mock": False,
+                "detected": None,
+                "detail": "input exceeds tokenizer maximum length",
+                "category": "input_too_long",
+            },
+        )
+    except DetectorUnavailable as exc:
+        if str(exc) == "invalid_model_output" and hasattr(
+            detection_provider, "mark_runtime_failed"
+        ):
+            detection_provider.mark_runtime_failed()
+        return detector_unavailable_response(str(exc))
+    except TimeoutError:
+        if hasattr(detection_provider, "mark_runtime_failed"):
+            detection_provider.mark_runtime_failed()
+        return detector_unavailable_response("inference_timeout")
+    except Exception:  # noqa: BLE001 - never leak errors or return a mock verdict
+        if hasattr(detection_provider, "mark_runtime_failed"):
+            detection_provider.mark_runtime_failed()
+        return detector_unavailable_response("inference_failed")
+    if isinstance(result, tuple):
+        detected, score = result
+        return PromptInjectionResponse(
+            detected=detected,
+            score=score,
+            threshold=getattr(detection_provider, "threshold", None),
+            model=detection_provider.model_name,
+            mock=detection_provider.mock,
+            detail=detection_provider.detail,
+        )
     return PromptInjectionResponse(
-        detected=detection_provider.detect(request.text),
-        mock=detection_provider.mock,
-        detail=detection_provider.detail,
+        detected=result, mock=detection_provider.mock, detail=detection_provider.detail
     )

@@ -68,9 +68,34 @@ class LLMClient:
             await self.http_client.aclose()
 
     async def chat_completions(self, ctx: GatewayContext) -> dict[str, Any]:
+        self.resolve_model(ctx)
+        if self._use_tooken:
+            if self.settings.tooken_mode == "mock":
+                return self._mock_response(ctx)
+            return await self._proxy(ctx, tooken=True)
         if self.settings.llm_upstream_mode == "mock":
             return self._mock_response(ctx)
         return await self._proxy(ctx)
+
+    @property
+    def _use_tooken(self) -> bool:
+        return (
+            self.settings.tooken_mode_explicit
+            or self.settings.tooken_mode == "openai_compatible"
+        )
+
+    def _model(self, ctx: GatewayContext) -> str:
+        configured = self.settings.tooken_model if self._use_tooken else ""
+        is_default_mock = (
+            ctx.request.model == "mock" and "model" not in ctx.request.model_fields_set
+        )
+        return configured if configured and is_default_mock else ctx.request.model
+
+    def resolve_model(self, ctx: GatewayContext) -> None:
+        """Resolve the default before cache lookup; preserve explicit client models."""
+        model = self._model(ctx)
+        if model != ctx.request.model:
+            ctx.request.model = model
 
     def _mock_response(self, ctx: GatewayContext) -> dict[str, Any]:
         prompt = _last_user_text(ctx.request)
@@ -99,13 +124,13 @@ class LLMClient:
                     + " (not a real credential)."
                 )
         digest = hashlib.sha256(
-            f"{ctx.request.model}\0{prompt}\0{content}".encode()
+            f"{self._model(ctx)}\0{prompt}\0{content}".encode()
         ).hexdigest()
         return {
             "id": f"chatcmpl-mock-{digest[:24]}",
             "object": "chat.completion",
             "created": int(time.time()),
-            "model": ctx.request.model or "mock",
+            "model": self._model(ctx) or "mock",
             "choices": [
                 {
                     "index": 0,
@@ -117,22 +142,39 @@ class LLMClient:
             "system_fingerprint": "mock",
         }
 
-    async def _proxy(self, ctx: GatewayContext) -> dict[str, Any]:
+    async def _proxy(
+        self, ctx: GatewayContext, *, tooken: bool = False
+    ) -> dict[str, Any]:
+        api_url = (
+            self.settings.tooken_api_url if tooken else self.settings.llm_upstream_url
+        )
+        api_key = (
+            self.settings.tooken_api_token
+            if tooken
+            else self.settings.llm_upstream_api_key
+        )
+        timeout = (
+            self.settings.tooken_timeout_seconds
+            if tooken
+            else self.settings.llm_upstream_timeout_seconds
+        )
+        if not api_url:
+            raise UpstreamError("Tooken API URL is not configured")
         headers = {"Content-Type": "application/json"}
-        if self.settings.llm_upstream_api_key:
-            headers["Authorization"] = f"Bearer {self.settings.llm_upstream_api_key}"
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
         payload = ctx.request.model_dump(exclude_none=True)
         try:
             response = await self.http_client.post(
-                self.settings.llm_upstream_url,
+                api_url,
                 json=payload,
                 headers=headers,
-                timeout=self.settings.llm_upstream_timeout_seconds,
+                timeout=timeout,
             )
-        except httpx.TimeoutException as exc:
-            raise UpstreamTimeoutError("upstream LLM timeout") from exc
-        except httpx.HTTPError as exc:
-            raise UpstreamError("upstream LLM transport error") from exc
+        except httpx.TimeoutException:
+            raise UpstreamTimeoutError("upstream LLM timeout") from None
+        except httpx.HTTPError:
+            raise UpstreamError("upstream LLM transport error") from None
         if response.status_code >= 400:
             raise UpstreamError(
                 f"upstream LLM returned HTTP {response.status_code}",

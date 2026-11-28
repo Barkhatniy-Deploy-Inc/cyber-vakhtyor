@@ -139,7 +139,9 @@ class GatewayServices:
             self.redis_pool,
             settings=settings,
         )
-        self.prompt_filter = PromptFilterService(self.ml_client)
+        self.prompt_filter = PromptFilterService(
+            self.ml_client, timeout=settings.prompt_filter_timeout_seconds
+        )
         self.pii_masker = PIIMaskerService(metrics=metrics)
         self.rate_limiter = SemanticRateLimiterService(
             self.redis_pool,
