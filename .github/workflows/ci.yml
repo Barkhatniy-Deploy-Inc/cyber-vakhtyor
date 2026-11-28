@@ -20,8 +20,6 @@ jobs:
         run: python -m pip install -r services/requirements-test.txt
       - name: Install dependency auditor
         run: python -m pip install pip-audit==2.10.1
-      - name: Install dependency auditor
-        run: python -m pip install pip-audit==2.10.1
       - name: Lint
         run: make lint
       - name: Check formatting
@@ -51,6 +49,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker compose --profile observability config --quiet
       - run: make promtool
+
   compose:
     runs-on: ubuntu-latest
     steps:
@@ -77,8 +76,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Isolated Compose scenarios
         run: make integration
-      - name: Compose integration scenarios
-        run: make integration
       - name: ONNX fixture
         run: make onnx-test
 
@@ -89,8 +86,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build images
         run: make build
-       - name: Trivy image scan (advisory)
-         run: make image-scan
+      - name: Trivy image scan (advisory)
+        run: make image-scan
 
   secrets-scan:
     runs-on: ubuntu-latest
