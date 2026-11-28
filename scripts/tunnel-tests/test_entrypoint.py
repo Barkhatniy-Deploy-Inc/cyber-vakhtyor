@@ -19,18 +19,10 @@ class EntrypointTests(unittest.TestCase):
             return subprocess.run(['/bin/sh', str(ENTRYPOINT)], env=env, text=True,
                                   capture_output=True)
 
-    def test_missing_credentials_rejected(self):
+    def test_token_only_starts_without_basic_auth(self):
         result = self.run_entrypoint(NGROK_AUTHTOKEN='token')
-        self.assertNotEqual(result.returncode, 0)
-
-    def test_reject_unsafe_or_short_credentials(self):
-        for username, password in [('user', 'short'), ('bad:user', 'password1'),
-                                   ('user', 'password\n1')]:
-            result = self.run_entrypoint(NGROK_AUTHTOKEN='token',
-                                         NGROK_BASIC_AUTH_USER=username,
-                                         NGROK_BASIC_AUTH_PASSWORD=password)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn(password, result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('basic-auth', result.stdout)
 
     def test_policy_is_required_and_credentials_not_in_arguments(self):
         result = self.run_entrypoint(NGROK_AUTHTOKEN='token',
@@ -40,9 +32,7 @@ class EntrypointTests(unittest.TestCase):
         args, policy = result.stdout.split('on_http_request:', 1)
         self.assertIn('--traffic-policy-file', args)
         self.assertNotIn('password1', args)
-        self.assertIn('basic-auth', policy)
-        self.assertIn('enforce: true', policy)
-        self.assertIn('demo:password1', policy)
+        self.assertNotIn('basic-auth', policy)
 
     def test_missing_token_rejected(self):
         result = self.run_entrypoint(NGROK_BASIC_AUTH_USER='demo',

@@ -1,16 +1,25 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-docker compose exec -T gateway python -c '
-import json, sys, urllib.request
+exec python3 -c '
+import json, re, subprocess, sys
+
+def read_status(*args):
+    result = subprocess.run(["docker", "compose", "--profile", "tunnel", "exec", "-T", "tailscale", "tailscale", *args, "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, text=True)
+    return json.loads(result.stdout)
+
 try:
-    with urllib.request.urlopen("http://ngrok:4040/api/tunnels", timeout=3) as response:
-        tunnels = json.load(response).get("tunnels", [])
-    urls = [t["public_url"] for t in tunnels if t.get("public_url", "").startswith("https://")]
-    if not urls:
-        raise ValueError("no HTTPS tunnel available yet")
-    print("\n".join(urls))
-except (OSError, ValueError, KeyError) as exc:
-    print("Cannot retrieve tunnel URL: " + str(exc), file=sys.stderr)
+    status = read_status("status")
+    funnel = read_status("funnel", "status")
+    host = status["Self"]["DNSName"].rstrip(".").lower()
+    if status.get("BackendState") != "Running" or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+", host):
+        raise ValueError()
+    authority = host + ":443"
+    handlers = funnel.get("Web", {}).get(authority, {}).get("Handlers")
+    if funnel.get("AllowFunnel", {}).get(authority) is not True or handlers != {"/": {"Proxy": "http://tunnel-proxy:8080"}}:
+        raise ValueError()
+    print("https://" + host)
+except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+    print("Cannot retrieve an active Funnel URL; check Tailscale and Funnel status and try again.", file=sys.stderr)
     sys.exit(1)
 '

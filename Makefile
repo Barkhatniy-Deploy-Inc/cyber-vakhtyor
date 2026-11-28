@@ -42,7 +42,8 @@ integration:
 	$(PYTHON) scripts/integration/compose_scenarios.py
 
 tunnel-test:
-	$(PYTHON) -m unittest discover -s scripts/tunnel-tests -p 'test_*.py'
+	$(PYTHON) -m unittest discover -s scripts/tailscale-tests -p 'test_*.py'
+	$(PYTHON) -m unittest discover -s infrastructure/tunnel-proxy -p 'test_*.py'
 
 onnx-test:
 	$(PYTHON) scripts/integration/onnx_fixture.py
@@ -78,7 +79,7 @@ promtool:
 image-scan:
 	@set -e; images="$$(docker compose --profile tunnel --profile observability config --images)"; test -n "$$images"; \
 	status=0; \
-	docker compose --profile tunnel --profile observability pull --policy missing --no-deps ngrok prometheus || status=1; \
+	docker compose --profile tunnel --profile observability pull --policy missing --no-deps tailscale prometheus || status=1; \
 	for image in $$images; do \
 		docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
 			aquasec/trivy:0.59.1 image --scanners vuln --severity HIGH,CRITICAL --exit-code 1 "$$image" || status=1; \
