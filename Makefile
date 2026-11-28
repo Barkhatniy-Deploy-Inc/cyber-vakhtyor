@@ -1,4 +1,4 @@
-.PHONY: init config build rebuild up down logs ps smoke demo tunnel tunnel-url test integration tunnel-test onnx-test lint format check security image-scan lock-check resource-test promtool
+.PHONY: init config build rebuild up real-up down logs ps smoke demo tunnel tunnel-url test integration tunnel-test onnx-test lint format check security image-scan lock-check resource-test promtool
 
 PYTHON ?= python3
 
@@ -16,6 +16,9 @@ rebuild:
 
 up:
 	docker compose up -d --build
+
+real-up:
+	docker compose -f docker-compose.yml -f docker-compose.real.yml up -d --build --wait
 
 down:
 	docker compose down

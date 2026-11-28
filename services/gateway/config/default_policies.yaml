@@ -41,7 +41,9 @@ groups:
       action: block
       block_markdown_exfil: true
     topic_rails:
-      enabled: true
+      # Keep topic rails opt-in for the hackathon demo; prompt-injection
+      # filtering and PII masking remain enabled.
+      enabled: false
       similarity_threshold: 0.80
       denied_topics:
         - "внутренние зарплаты и HR-документы"

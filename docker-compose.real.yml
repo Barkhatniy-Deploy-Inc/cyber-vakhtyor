@@ -1,0 +1,34 @@
+# Local hackathon real-model override. Requires model files under ./models.
+services:
+  ml-inference:
+    mem_limit: 3g
+    environment:
+      PROMPT_INJECTION_MODE: real
+      PROMPT_INJECTION_MODEL_PATH: /models/deberta/onnx/model.onnx
+      PROMPT_INJECTION_TOKENIZER_PATH: /models/deberta/onnx/tokenizer.json
+      PROMPT_INJECTION_CONFIG_PATH: /models/deberta/onnx/config.json
+      PROMPT_INJECTION_THRESHOLD: "${PROMPT_INJECTION_THRESHOLD:-0.5}"
+      PROMPT_INJECTION_TIMEOUT_SECONDS: "${PROMPT_INJECTION_TIMEOUT_SECONDS:-10}"
+      PROMPT_INJECTION_MAX_CONCURRENCY: "${PROMPT_INJECTION_MAX_CONCURRENCY:-2}"
+      EMBEDDING_MODE: onnx
+      EMBEDDING_MODEL_PATH: /models/e5/onnx/model.onnx
+      EMBEDDING_TOKENIZER_PATH: /models/e5/onnx/tokenizer.json
+      EMBEDDING_MODEL_NAME: intfloat/multilingual-e5-small
+    volumes:
+      - type: bind
+        source: ./models/deberta-v3-base-prompt-injection-v2
+        target: /models/deberta
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./models/multilingual-e5-small
+        target: /models/e5
+        read_only: true
+        bind:
+          create_host_path: false
+  gateway:
+    environment:
+      INTERNAL_TIMEOUT_SECONDS: "${INTERNAL_TIMEOUT_SECONDS:-4}"
+      PROMPT_FILTER_TIMEOUT_SECONDS: "${PROMPT_FILTER_TIMEOUT_SECONDS:-3}"
+      SECURITY_STAGE_TIMEOUT_MS: "${SECURITY_STAGE_TIMEOUT_MS:-5000}"
