@@ -28,17 +28,11 @@ def _chat(
 GATEWAY_ORIGIN = "http://127.0.0.1:8000"
 
 
-def _gateway_origin(port: int) -> str:
-    """Build the only permitted demo origin: a fixed loopback host."""
+def run(*, admin_token: str = "") -> dict[str, Any]:
+    """Run the checkpoint demo against the fixed local gateway origin."""
 
-    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-        raise ValueError("port must be an integer in 1..65535")
-    return f"http://127.0.0.1:{port}"
-
-
-def run(port: int = 8000, *, admin_token: str = "") -> dict[str, Any]:
     results: list[dict[str, Any]] = []
-    with httpx.Client(base_url=_gateway_origin(port), timeout=5.0) as client:
+    with httpx.Client(base_url=GATEWAY_ORIGIN, timeout=5.0) as client:
         ready = None
         for attempt in range(10):
             try:
@@ -178,21 +172,15 @@ def run(port: int = 8000, *, admin_token: str = "") -> dict[str, Any]:
                     "detail": "Set ADMIN_API_TOKEN and ALLOW_HEADER_GROUP_OVERRIDE=true to enable the checkpoint admin demo.",
                 }
             )
-    return {"base_url": _gateway_origin(port), "results": results}
+    return {"base_url": GATEWAY_ORIGIN, "results": results}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--port",
-        type=int,
-        default=int(os.getenv("GATEWAY_PORT", "8000")),
-        help="loopback gateway port (host is always 127.0.0.1)",
-    )
     parser.add_argument("--admin-token", default=os.getenv("ADMIN_API_TOKEN", ""))
     args = parser.parse_args()
     try:
-        report = run(args.port, admin_token=args.admin_token)
+        report = run(admin_token=args.admin_token)
     except (httpx.HTTPError, ValueError) as exc:
         print(
             f"Demo could not run ({type(exc).__name__}). Start the gateway with `make up`.",

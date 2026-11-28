@@ -119,6 +119,16 @@ class SecurityPipeline:
             ctx.policy = policy
             self._record_stage(ctx, "policy", start, "ok")
         except Exception:  # noqa: BLE001 - policy failures use safe defaults
+            # Degradation must be explicit: running with the default policy is
+            # not an explicit allow from a security component (BE-2 contract).
+            ctx.add_decision(
+                SecurityDecision(
+                    module="policy",
+                    action="audit",
+                    reason="policy_resolve_error_default_policy",
+                    metadata={"degraded": "policy_error"},
+                )
+            )
             self._record_stage(ctx, "policy", start, "error")
 
     async def _pre_llm(
@@ -302,12 +312,23 @@ class SecurityPipeline:
             if isinstance(prompt_result, SecurityDecision):
                 prompt_decision = prompt_result
             else:
+                # A raised module error is not a clean verdict: mirror it as an
+                # explicit audit decision so the fail-open allow stays visible.
+                ctx.add_decision(
+                    SecurityDecision(
+                        module="prompt_filter",
+                        action="audit",
+                        reason="module_error_degraded",
+                        metadata={"degraded": "module_error"},
+                    )
+                )
                 prompt_decision = SecurityDecision(
                     module="prompt_filter",
                     action="allow",
                     reason="module_error_fail_open",
                 )
             ctx.add_decision(prompt_decision)
+            self._mirror_degraded_allow(ctx, prompt_decision)
 
         if "embedding" in result_map:
             embedding = result_map["embedding"]
@@ -317,6 +338,27 @@ class SecurityPipeline:
 
     def _stage_timeout_seconds(self) -> float:
         return self.settings.security_stage_timeout_ms / 1000.0
+
+    def _mirror_degraded_allow(
+        self, ctx: GatewayContext, decision: SecurityDecision
+    ) -> None:
+        """Make module-declared degraded allows explicit in decisions/audit.
+
+        A module may still fail open with ``action="allow"``, but when it
+        marks the verdict as degraded (``metadata["degraded"]``) the pipeline
+        mirrors that into an audit decision so it shows up in the audit trail
+        (``modules_triggered`` only lists non-allow decisions).
+        """
+
+        if decision.action == "allow" and decision.metadata.get("degraded"):
+            ctx.add_decision(
+                SecurityDecision(
+                    module=decision.module,
+                    action="audit",
+                    reason=f"degraded_allow:{decision.reason}",
+                    metadata={"degraded": decision.metadata["degraded"]},
+                )
+            )
 
     def _embedding_requested(self, ctx: GatewayContext) -> bool:
         policy = ctx.policy
@@ -355,13 +397,30 @@ class SecurityPipeline:
                 reason="stage_timeout_fail_open",
             )
         except Exception:  # noqa: BLE001 - security modules fail open here
+            ctx.add_decision(
+                SecurityDecision(
+                    module="rate_limit",
+                    action="audit",
+                    reason="module_error_degraded",
+                    metadata={"degraded": "module_error"},
+                )
+            )
             return SecurityDecision(
                 module="rate_limit",
                 action="allow",
                 reason="module_error_fail_open",
             )
         if isinstance(decision, SecurityDecision):
+            self._mirror_degraded_allow(ctx, decision)
             return decision
+        ctx.add_decision(
+            SecurityDecision(
+                module="rate_limit",
+                action="audit",
+                reason="invalid_decision_degraded",
+                metadata={"degraded": "invalid_decision"},
+            )
+        )
         return SecurityDecision(
             module="rate_limit",
             action="allow",
@@ -388,13 +447,30 @@ class SecurityPipeline:
                 reason="stage_timeout_fail_open",
             )
         except Exception:  # noqa: BLE001 - security modules fail open here
+            ctx.add_decision(
+                SecurityDecision(
+                    module="topic_rails",
+                    action="audit",
+                    reason="module_error_degraded",
+                    metadata={"degraded": "module_error"},
+                )
+            )
             return SecurityDecision(
                 module="topic_rails",
                 action="allow",
                 reason="module_error_fail_open",
             )
         if isinstance(decision, SecurityDecision):
+            self._mirror_degraded_allow(ctx, decision)
             return decision
+        ctx.add_decision(
+            SecurityDecision(
+                module="topic_rails",
+                action="audit",
+                reason="invalid_decision_degraded",
+                metadata={"degraded": "invalid_decision"},
+            )
+        )
         return SecurityDecision(
             module="topic_rails",
             action="allow",
