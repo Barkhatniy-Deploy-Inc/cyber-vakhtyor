@@ -18,16 +18,30 @@ jobs:
           python-version: '3.12'
       - name: Initialize dependencies
         run: python -m pip install -r services/requirements-test.txt
+      - name: Install dependency auditor
+        run: python -m pip install pip-audit==2.10.1
       - name: Lint
         run: make lint
       - name: Check formatting
         run: make check
       - name: Tests
         run: make test
+      - name: Lock checks
+        run: make lock-check
+      - name: Dependency audit
+        run: make security
+
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test tooling
+        run: python -m pip install -r services/requirements-test.txt
       - name: Tunnel static tests
         run: make tunnel-test
-      - name: Check dependency locks
-        run: make lock-check
 
   observability:
     runs-on: ubuntu-latest
@@ -62,25 +76,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Isolated Compose scenarios
         run: make integration
-
-  onnx-fixture:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Synthetic ONNX CPU fixture
+      - name: ONNX fixture
         run: make onnx-test
-
-  dependency-audit:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install pip-audit==2.10.1
-      - name: Audit service dependencies
-        run: make security
 
   secrets-scan:
     runs-on: ubuntu-latest
