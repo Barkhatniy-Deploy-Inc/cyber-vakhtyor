@@ -67,7 +67,9 @@ test("shows a loading status and disables sending until the reply arrives", asyn
 
   send("Are you there?");
 
-  expect(screen.getByRole("status").textContent).toContain("Ждём ответ от Gateway");
+  const status = screen.getByRole("status");
+  expect(status.textContent).toContain("Ждём ответ от Gateway");
+  expect(status.querySelector(".waiting-dots")?.getAttribute("aria-hidden")).toBe("true");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Отправить" }).disabled).toBe(true);
   expect(screen.getByText("Are you there?")).toBeTruthy();
 

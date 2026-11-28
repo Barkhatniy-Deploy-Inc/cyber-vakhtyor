@@ -212,12 +212,13 @@ button:focus-visible, input:focus-visible {
   text-align: left;
   border: 1px solid var(--line);
   border-radius: clamp(13px, 2vw, 26px);
-  background: var(--surface);
+  background: linear-gradient(115deg, #7660981c, #5141700a) #252148;
   font-size: clamp(13px, 1.6vw, 22px);
   line-height: 1.2;
 }
 
-.prompt:hover, .icon-button:hover, .send-button:enabled:hover { background: #473474; }
+.prompt:hover, .icon-button:enabled:hover, .send-button:enabled:hover { background-color: #473474; }
+.prompt:hover { border-color: #b58be9; }
 .prompt svg { width: clamp(20px, 2.7vw, 36px); height: auto; flex: 0 0 auto; color: #c7a0fa; }
 .demo-note { margin: -4px 0 0; color: var(--muted); font-size: 12px; text-align: center; }
 
@@ -248,7 +249,18 @@ button:focus-visible, input:focus-visible {
 .message-files { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 10px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: .8rem; }
 .message-files li { display: inline-flex; align-items: center; gap: 4px; }
 .message-files svg { width: 15px; height: 15px; flex: 0 0 auto; }
-.waiting { margin: 0; color: var(--muted); }
+.waiting {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+}
+
+.waiting-dots { display: inline-flex; align-items: center; gap: 4px; }
+.waiting-dots i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 
 .composer { position: relative; min-width: 0; }
 .composer-row { display: flex; gap: clamp(8px, 1.45vw, 18px); }
@@ -340,6 +352,34 @@ button:focus-visible, input:focus-visible {
   box-shadow: 0 4px 14px #110e2caa;
 }
 .emoji-picker button { width: 30px; height: 33px; font-size: 17px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .message { animation: message-arrive 180ms ease-out; }
+
+  .waiting-dots i { animation: waiting-pulse 1.2s ease-in-out infinite; }
+  .waiting-dots i:nth-child(2) { animation-delay: -.16s; }
+  .waiting-dots i:nth-child(1) { animation-delay: -.32s; }
+
+  .nav-item, .prompt, .icon-button, .send-button {
+    transition: background-color 150ms ease-out, border-color 150ms ease-out, transform 100ms ease-out;
+  }
+
+  .composer-field { transition: border-color 150ms ease-out; }
+
+  .nav-item:enabled:active, .prompt:active, .icon-button:enabled:active, .send-button:enabled:active {
+    transform: scale(.97);
+  }
+
+  @keyframes message-arrive {
+    from { opacity: .55; transform: translateY(5px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes waiting-pulse {
+    0%, 70%, 100% { opacity: .45; transform: scale(.8); }
+    35% { opacity: 1; transform: scale(1); }
+  }
+}
 
 @media (max-width: 680px) {
   .stage { padding: 9px; }
