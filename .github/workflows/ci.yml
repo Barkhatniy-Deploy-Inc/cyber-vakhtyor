@@ -79,16 +79,6 @@ jobs:
       - name: ONNX fixture
         run: make onnx-test
 
-  image-scan:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build images
-        run: make build
-      - name: Trivy image scan (advisory)
-        run: make image-scan
-
   secrets-scan:
     runs-on: ubuntu-latest
     steps:
