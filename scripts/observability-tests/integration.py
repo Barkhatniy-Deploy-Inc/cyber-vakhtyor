@@ -6,11 +6,11 @@ Requires Docker Compose v2 with support for !reset.
 """
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import time
 import uuid
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "obs-test-" + uuid.uuid4().hex

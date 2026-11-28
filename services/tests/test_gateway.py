@@ -1,65 +1,56 @@
 import asyncio
-import importlib.util
-from pathlib import Path
 
 import httpx
 import pytest
-
-
-def load_service(name):
-    path = Path(__file__).parents[1] / name / "app.py"
-    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.fixture
-def gateway():
-    return load_service("gateway")
-
-
-def client(app):
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    )
+from app.config import GatewaySettings
+from gateway_support import app_with_lifespan, client, make_services, make_settings
 
 
 @pytest.mark.asyncio
-async def test_gateway_health_chat_metrics(gateway):
-    async with client(gateway.app) as c:
+async def test_gateway_health_chat_metrics():
+    settings = make_settings(allow_header_group_override=True)
+    async with app_with_lifespan(settings) as app, client(app) as c:
         assert (await c.get("/health")).status_code == 200
         response = await c.post(
             "/v1/chat/completions",
+            headers={"X-User-Group": "employee"},
             json={"messages": [{"role": "user", "content": "hi"}]},
         )
-        assert response.status_code == 501
-        assert "not implemented" in response.json()["detail"].lower()
+        assert response.status_code == 200
+        body = response.json()
+        assert body["object"] == "chat.completion"
+        assert body["model"] == "mock"
+        assert body["choices"][0]["message"]["role"] == "assistant"
+        assert body["choices"][0]["message"]["content"] == "hi"
+        assert response.headers["X-Request-Id"].startswith("req_")
+        assert "X-Gateway-Overhead-Ms" in response.headers
+        assert response.headers["X-Security-Action"] == "allow"
         assert (await c.post("/v1/chat/completions", json={})).status_code == 422
         assert (await c.get("/metrics")).status_code == 200
 
 
 @pytest.mark.asyncio
-async def test_gateway_ready_success_and_failure(gateway, monkeypatch):
+async def test_gateway_ready_success_and_failure(monkeypatch):
     async def ok():
         return True
 
     async def fail():
         raise OSError("down")
 
-    monkeypatch.setattr(gateway, "check_redis", ok)
-    monkeypatch.setattr(gateway, "check_ml", ok)
-    async with client(gateway.app) as c:
+    async with app_with_lifespan() as app, client(app) as c:
+        services = app.state.services
+        monkeypatch.setattr(services, "check_redis", ok)
+        monkeypatch.setattr(services, "check_ml", ok)
         assert (await c.get("/ready")).status_code == 200
-        monkeypatch.setattr(gateway, "check_redis", fail)
+        monkeypatch.setattr(services, "check_redis", fail)
         assert (await c.get("/ready")).status_code == 503
-        monkeypatch.setattr(gateway, "check_redis", ok)
-        monkeypatch.setattr(gateway, "check_ml", fail)
+        monkeypatch.setattr(services, "check_redis", ok)
+        monkeypatch.setattr(services, "check_ml", fail)
         assert (await c.get("/ready")).status_code == 503
 
 
 @pytest.mark.asyncio
-async def test_gateway_ready_timeout(gateway, monkeypatch):
+async def test_gateway_ready_timeout(monkeypatch):
     async def slow():
         await asyncio.sleep(1)
         return True
@@ -67,19 +58,24 @@ async def test_gateway_ready_timeout(gateway, monkeypatch):
     async def ok():
         return True
 
-    monkeypatch.setattr(gateway, "INTERNAL_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(gateway, "check_redis", slow)
-    monkeypatch.setattr(gateway, "check_ml", ok)
-    async with client(gateway.app) as c:
+    async with (
+        app_with_lifespan(make_settings(internal_timeout_seconds=0.01)) as app,
+        client(app) as c,
+    ):
+        services = app.state.services
+        monkeypatch.setattr(services, "check_redis", slow)
+        monkeypatch.setattr(services, "check_ml", ok)
         assert (await c.get("/ready")).status_code == 503
 
 
 @pytest.mark.asyncio
-async def test_gateway_ready_without_dependencies(gateway, monkeypatch):
-    monkeypatch.setattr(gateway, "REDIS_URL", "redis://127.0.0.1:1/0")
-    monkeypatch.setattr(gateway, "ML_INFERENCE_URL", "http://127.0.0.1:1")
-    monkeypatch.setattr(gateway, "INTERNAL_TIMEOUT_SECONDS", 0.2)
-    async with client(gateway.app) as c:
+async def test_gateway_ready_without_dependencies():
+    settings = make_settings(
+        redis_url="redis://127.0.0.1:1/0",
+        ml_inference_url="http://127.0.0.1:1",
+        internal_timeout_seconds=0.2,
+    )
+    async with app_with_lifespan(settings) as app, client(app) as c:
         assert (await c.get("/ready")).status_code == 503
 
 
@@ -100,7 +96,7 @@ async def test_gateway_ready_without_dependencies(gateway, monkeypatch):
     ],
 )
 async def test_gateway_ready_checks_actual_ml_response(
-    gateway, monkeypatch, status, body, expected
+    monkeypatch, status, body, expected
 ):
     async def redis_ok():
         return True
@@ -109,24 +105,25 @@ async def test_gateway_ready_checks_actual_ml_response(
         assert str(request.url) == "http://ml-inference:8001/ready"
         return httpx.Response(status, content=body)
 
-    real_client = httpx.AsyncClient
-    gateway_client = client(gateway.app)
-    monkeypatch.setattr(gateway, "ML_INFERENCE_URL", "http://ml-inference:8001/")
-    monkeypatch.setattr(gateway, "check_redis", redis_ok)
-    monkeypatch.setattr(
-        gateway.httpx,
-        "AsyncClient",
-        lambda **kwargs: real_client(transport=httpx.MockTransport(handle), **kwargs),
+    ml_http = httpx.AsyncClient(
+        transport=httpx.MockTransport(handle),
+        base_url="http://ml-inference:8001",
     )
-    async with gateway_client as c:
+    settings = make_settings(ml_inference_url="http://ml-inference:8001/")
+    services = make_services(settings, ml_http=ml_http)
+    monkeypatch.setattr(services, "check_redis", redis_ok)
+    async with app_with_lifespan(settings, services=services) as app, client(app) as c:
         assert (await c.get("/ready")).status_code == expected
 
 
-def test_environment_configuration(gateway, monkeypatch):
-    monkeypatch.setenv("REDIS_URL", "redis://example:6379/4")
-    monkeypatch.setenv("ML_INFERENCE_URL", "http://example:8001")
-    monkeypatch.setenv("INTERNAL_TIMEOUT_SECONDS", "1.5")
-    configured = load_service("gateway")
-    assert configured.REDIS_URL == "redis://example:6379/4"
-    assert configured.ML_INFERENCE_URL == "http://example:8001"
-    assert configured.INTERNAL_TIMEOUT_SECONDS == 1.5
+def test_environment_configuration():
+    configured = GatewaySettings.from_env(
+        {
+            "REDIS_URL": "redis://example:6379/4",
+            "ML_INFERENCE_URL": "http://example:8001",
+            "INTERNAL_TIMEOUT_SECONDS": "1.5",
+        }
+    )
+    assert configured.redis_url == "redis://example:6379/4"
+    assert configured.ml_inference_url == "http://example:8001"
+    assert configured.internal_timeout_seconds == 1.5

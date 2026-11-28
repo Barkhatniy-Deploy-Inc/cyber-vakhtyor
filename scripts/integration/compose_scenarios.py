@@ -3,14 +3,13 @@
 
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "ops1-" + uuid.uuid4().hex
@@ -37,7 +36,8 @@ with response:
         body = json.loads(response.read())
     except ValueError:
         body = None
-    print(json.dumps([response.status, body]))
+    headers = {key.lower(): value for key, value in response.headers.items()}
+    print(json.dumps([response.status, body, headers]))
 '''
 
 
@@ -76,7 +76,7 @@ def main():
 
         def expect(service, path, status, body, method="GET", payload=""):
             actual = request(service, path, method, payload)
-            if actual != [status, body]:
+            if actual[:2] != [status, body]:
                 raise RuntimeError(f"Unexpected response for {service} {path}: "
                                    f"expected HTTP {status}, got HTTP {actual[0]} (body omitted)")
 
@@ -110,18 +110,32 @@ def main():
             compose("up", "-d", "--build", "gateway", timeout=600)
             wait_ready(200)
             expect("gateway", "/health", 200, {"status": "ok"})
-            expect("gateway", "/v1/chat/completions", 501,
-                   {"detail": "Chat is not implemented"}, "POST",
-                   '{"messages":[{"role":"user","content":"integration"}]}')
+            chat = request("gateway", "/v1/chat/completions", "POST",
+                           '{"messages":[{"role":"user","content":"integration"}],"model":"mock"}')
+            if (chat[0] != 200 or not isinstance(chat[1], dict)
+                    or chat[1].get("object") != "chat.completion"
+                    or not chat[1].get("choices")):
+                raise RuntimeError("Unexpected gateway chat response: HTTP "
+                                   + str(chat[0]) + " (body omitted)")
+            for header in ("x-request-id", "x-gateway-overhead-ms", "x-security-action"):
+                if header not in chat[2]:
+                    raise RuntimeError("Missing gateway chat header: " + header)
+            if chat[2]["x-security-action"] != "allow":
+                raise RuntimeError("Unexpected gateway security action")
+            print("PASS: gateway mock chat contract", flush=True)
             expect("ml", "/health", 200, {"status": "ok"})
             expect("ml", "/ready", 200, {"status": "ready", "mock": True})
-            expect("ml", "/v1/embeddings", 200,
-                   {"embedding": [], "mock": True, "detail": "Embeddings are not implemented"},
-                   "POST", '{"text":"integration"}')
-            expect("ml", "/v1/detect/prompt-injection", 200,
-                   {"detected": None, "mock": True,
-                    "detail": "Prompt injection detection is not implemented"},
-                   "POST", '{"text":"integration"}')
+            embedding = request("ml", "/v1/embeddings", "POST", '{"text":"integration"}')
+            if (embedding[0] != 200 or not embedding[1].get("mock")
+                    or len(embedding[1].get("embedding", [])) != 312
+                    or abs(sum(value * value for value in embedding[1]["embedding"]) - 1.0) > 1e-4):
+                raise RuntimeError("Unexpected mock embedding contract")
+            detection = request(
+                "ml", "/v1/detect/prompt-injection", "POST",
+                '{"text":"integration"}')
+            if (detection[0] != 200 or detection[1].get("mock") is not True
+                    or detection[1].get("detected") is not False):
+                raise RuntimeError("Unexpected mock prompt-injection contract")
             print("PASS: healthy stack and mock contracts", flush=True)
             for dependency in ("redis", "ml-inference"):
                 compose("stop", dependency)

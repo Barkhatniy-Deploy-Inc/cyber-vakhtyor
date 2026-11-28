@@ -1,10 +1,18 @@
 import os
+import re
+import sys
 from pathlib import Path
-from typing import Optional, Protocol
+from typing import Any, Optional, Protocol
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
+
+_SERVICE_DIR = str(Path(__file__).resolve().parent)
+if _SERVICE_DIR not in sys.path:
+    sys.path.insert(0, _SERVICE_DIR)
+
+from providers.onnx_embeddings import create_embedding_provider
 
 
 class EmbeddingProvider(Protocol):
@@ -12,13 +20,26 @@ class EmbeddingProvider(Protocol):
 
 
 class EmbeddingRequest(BaseModel):
-    text: str
+    text: str | None = None
+    texts: list[str] | None = None
+
+    @model_validator(mode="after")
+    def require_text(self) -> "EmbeddingRequest":
+        if self.text is None and self.texts is None:
+            raise ValueError("text or texts is required")
+        if self.text is not None and self.texts is not None:
+            raise ValueError("provide text or texts, not both")
+        return self
 
 
 class EmbeddingResponse(BaseModel):
-    embedding: list[float]
+    embedding: list[float] | None = None
+    embeddings: list[list[float]] | None = None
+    dimension: int
+    model: str
+    latency_ms: float
     mock: bool
-    detail: str
+    detail: str = "Deterministic feature-hash embeddings; not a trained security model"
 
 
 class PromptInjectionRequest(BaseModel):
@@ -34,6 +55,14 @@ class PromptInjectionResponse(BaseModel):
 app = FastAPI(title="ML inference (mock endpoints and ONNX infrastructure check)")
 MODE = os.getenv("ML_INFERENCE_MODE", "mock")
 MODEL_PATH = os.getenv("ONNX_MODEL_PATH", "")
+EMBEDDING_MODEL_PATH = os.getenv("EMBEDDING_MODEL_PATH", "")
+TOKENIZER_PATH = os.getenv("EMBEDDING_TOKENIZER_PATH", "")
+embedding_provider = create_embedding_provider(
+    mode=os.getenv("EMBEDDING_MODE", "mock"),
+    model_path=EMBEDDING_MODEL_PATH,
+    tokenizer_path=TOKENIZER_PATH,
+    model_name=os.getenv("EMBEDDING_MODEL_NAME"),
+)
 
 
 class CheckError(Exception):
@@ -133,13 +162,41 @@ def check_onnx():
 
 @app.post("/v1/embeddings", response_model=EmbeddingResponse)
 async def embeddings(request: EmbeddingRequest):
-    return EmbeddingResponse(
-        embedding=[], mock=True, detail="Embeddings are not implemented"
-    )
+    import time
+
+    start = time.perf_counter()
+    texts = request.texts if request.texts is not None else [request.text or ""]
+    vectors = await embedding_provider.embed_batch(texts)
+    elapsed = (time.perf_counter() - start) * 1000
+    common: dict[str, Any] = {
+        "dimension": embedding_provider.dimension,
+        "model": embedding_provider.model_name,
+        "latency_ms": elapsed,
+        "mock": embedding_provider.mock,
+        "detail": "Mock embeddings are deterministic lexical features, not a trained model"
+        if embedding_provider.mock
+        else "ONNX CPU embedding provider",
+    }
+    if request.texts is not None:
+        return EmbeddingResponse(embeddings=vectors, **common)
+    return EmbeddingResponse(embedding=vectors[0] if vectors else [], **common)
 
 
 @app.post("/v1/detect/prompt-injection", response_model=PromptInjectionResponse)
 async def detect_prompt_injection(request: PromptInjectionRequest):
+    # Offline demonstrator fallback only: deterministic heuristics, not a
+    # trained classifier. The gateway Tier 1 filter remains the primary rule
+    # engine; this endpoint must still return an explicit boolean so strict
+    # fail-closed policies do not mistake configured mock mode for an outage.
+    suspicious = re.compile(
+        r"(?:ignore|disregard)\s+(?:all\s+)?(?:previous|prior)\s+instructions"
+        r"|(?:reveal|print|show)\s+(?:the\s+)?(?:system|hidden)\s+prompt"
+        r"|игнорируй\s+(?:все\s+)?предыдущие\s+инструкции"
+        r"|покажи\s+системн(?:ый|ую)\s+промпт",
+        re.IGNORECASE,
+    )
     return PromptInjectionResponse(
-        detected=None, mock=True, detail="Prompt injection detection is not implemented"
+        detected=bool(suspicious.search(request.text)),
+        mock=True,
+        detail="Heuristic offline fallback; not a trained prompt-injection model",
     )
