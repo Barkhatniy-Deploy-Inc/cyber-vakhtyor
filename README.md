@@ -126,6 +126,19 @@ Swagger содержит chat gateway, health/readiness/metrics, internal ML pro
 Из Swagger выберите `POST /v1/chat/completions` → **Try it out**. Или проверьте
 базовые сценарии через `curl`:
 
+В Swagger раскройте **Request body** (content type `application/json`) и
+вставьте JSON ниже. Если поле тела не отображается, обновите схему через
+`/openapi.json` или перезапустите gateway после `make up`.
+
+```json
+{
+  "model": "mock",
+  "messages": [
+    {"role": "user", "content": "Привет!"}
+  ]
+}
+```
+
 ```bash
 # Обычный вопрос — ожидается HTTP 200.
 curl -i http://127.0.0.1:8000/v1/chat/completions \

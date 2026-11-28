@@ -5,10 +5,8 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request
-from fastapi.exceptions import RequestValidationError
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
 
 from ..core.auth import client_from_request
 from ..schemas.chat import ChatCompletionRequest
@@ -56,13 +54,23 @@ async def read_limited_body(request: Request, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-async def parse_chat_request(request: Request) -> ChatCompletionRequest:
+async def validate_chat_body_size(
+    request: Request,
+    payload: Annotated[ChatCompletionRequest, Body(...)],
+) -> ChatCompletionRequest:
+    """Apply the configured body limit while keeping a typed Swagger body."""
+
     settings = request.app.state.settings
-    body = await read_limited_body(request, settings.max_request_body_bytes)
-    try:
-        return ChatCompletionRequest.model_validate_json(body)
-    except ValidationError as exc:
-        raise RequestValidationError(exc.errors()) from exc
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > settings.max_request_body_bytes:
+                raise PayloadTooLargeError
+        except ValueError:
+            pass
+    if len(await request.body()) > settings.max_request_body_bytes:
+        raise PayloadTooLargeError
+    return payload
 
 
 async def authenticate_request(request: Request) -> None:
@@ -77,7 +85,7 @@ async def chat_completions(
     request: Request,
     background_tasks: BackgroundTasks,
     _authenticated: Annotated[None, Depends(authenticate_request)] = None,
-    payload: Annotated[ChatCompletionRequest, Depends(parse_chat_request)] = None,
+    payload: Annotated[ChatCompletionRequest, Depends(validate_chat_body_size)] = None,
 ) -> JSONResponse:
     headers = {key.lower(): value for key, value in request.headers.items()}
     client = client_from_request(request, headers)

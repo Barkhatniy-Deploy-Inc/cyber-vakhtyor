@@ -34,7 +34,19 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = False
     user: str | None = None
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(
+        extra="allow",
+        json_schema_extra={
+            "examples": [
+                {
+                    "model": "mock",
+                    "messages": [
+                        {"role": "user", "content": "Explain what Docker Compose does"}
+                    ],
+                }
+            ]
+        },
+    )
 
 
 class ErrorDetail(BaseModel):
