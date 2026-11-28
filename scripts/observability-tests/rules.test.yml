@@ -8,6 +8,8 @@ tests:
         values: '0+0x10'
       - series: 'gateway_dependency_checks_total{job="gateway",dependency="redis",result="failure"}'
         values: '0+1x10'
+      - series: 'gateway_security_actions_total{job="gateway",module="prompt_filter",action="block"}'
+        values: '0+1x10'
     alert_rule_test:
       - eval_time: 6m
         alertname: GatewayScrapeFailed
@@ -45,6 +47,8 @@ tests:
     input_series:
       - series: 'gateway_http_requests_total{job="gateway",route="/v1/chat/completions",status="500"}'
         values: '0+12x15'
+      - series: 'gateway_semantic_cache_requests_total{job="gateway",result="hit"}'
+        values: '0+2x15'
       - series: 'process_resident_memory_bytes{job="gateway",instance="gateway:8000"}'
         values: '450000000+0x15'
     alert_rule_test:

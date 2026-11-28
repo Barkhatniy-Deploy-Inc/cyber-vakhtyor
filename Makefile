@@ -1,4 +1,4 @@
-.PHONY: init config build rebuild up real-up down logs ps smoke demo tunnel tunnel-url test integration tunnel-test onnx-test lint format check security image-scan lock-check resource-test promtool
+.PHONY: init config build rebuild up real-up down logs ps smoke demo tunnel tunnel-url test integration tunnel-test onnx-test lint format check security image-scan lock-check resource-test promtool observability-up observability-down
 
 PYTHON ?= python3
 
@@ -81,6 +81,12 @@ promtool:
 	for args in 'check config /work/infrastructure/observability/prometheus.yml' 'check rules /work/infrastructure/observability/alerts.yml' 'test rules /work/scripts/observability-tests/rules.test.yml'; do \
 		docker run --rm --network none --entrypoint promtool -v "$$PWD:/work:ro" -v "$$PWD/infrastructure/observability/alerts.yml:/etc/prometheus/alerts.yml:ro" -w /work "$$image" $$args; \
 	done
+
+observability-up:
+	docker compose --profile observability up -d prometheus
+
+observability-down:
+	docker compose --profile observability stop prometheus
 
 image-scan:
 	@set -e; images="$$(docker compose --profile tunnel --profile observability config --images)"; test -n "$$images"; \
