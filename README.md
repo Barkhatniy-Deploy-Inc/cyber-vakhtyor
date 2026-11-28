@@ -224,6 +224,11 @@ Compose читает `.env` из корня проекта; переменные
 | Gateway | `GET /ready` | `200`, если Redis и ML доступны, иначе `503`. В теле всегда есть `dependencies_ready`, `protection_mode` (`enforced`/`mock`/`heuristic`/`unknown`) и `protection_ready`. `status="ready"` только при `protection_mode="enforced"`; mock/эвристика дают `status="degraded"` и `protection_ready=false`. |
 | Gateway | `POST /v1/chat/completions` | OpenAI-совместимый JSON с массивом `messages` (`min_length=1`). В режиме `mock` возвращает `200` c `object="chat.completion"`; в режиме `openai_compatible` проксирует ответ upstream. Заголовки ответа: `X-Request-Id`, `X-Gateway-Overhead-Ms`, `X-Cache-Status`, `X-Security-Action`. Ошибки: `403` при блокировке политикой, `413` при превышении `MAX_REQUEST_BODY_BYTES`, `429` при rate limit, `502`/`504` при сбое upstream. |
 | Gateway | `GET /metrics` | Метрики Prometheus в текстовом формате. |
+
+Для понятного разбора метрик используйте [краткий справочник](docs/metrics-guide.md).
+Сырой `/metrics` предназначен для сборщика, не для чтения человеком. Поднять
+локальный Prometheus и открыть таблицу: `make observability-up`, затем
+<http://127.0.0.1:9090/graph>. Остановить только сборщик: `make observability-down`.
 | ML | `GET /health` | `200 {"status":"ok"}`. |
 | ML | `GET /ready` | `200` с `mock`, `protection_mode` и `protection_ready`. В mock-режиме: `{"status":"ready","mock":true,"protection_mode":"mock","protection_ready":false,...}` — сервис готов, но защита не включена. ONNX-проверка арифметической фикстуры не делает `protection_ready=true`. |
 | ML | `POST /v1/embeddings` | JSON `{"text":"пример"}` → детерминированный L2-нормализованный hash embedding, помеченный `mock: true`; пакетный вариант принимает `{"texts":[...]}`. Это не результат обученной модели. |
