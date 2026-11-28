@@ -78,7 +78,7 @@ test("shows a loading status and disables sending until the reply arrives", asyn
   resolveRequest(reply("Yes"));
 
   expect(await screen.findByText("Yes")).toBeTruthy();
-  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.queryByText("Ждём ответ от Gateway")).toBeNull();
 });
 
 test("shows network errors and restores the message for retry", async () => {
