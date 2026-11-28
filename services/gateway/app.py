@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import re
+import struct
 import time
 from dataclasses import dataclass
 from typing import Optional, Protocol
@@ -202,7 +203,209 @@ class RedisRateLimiter:
         return (await self.check(key, subject=subject)).allowed
 
 
-# MARKER_DATA3
+MAX_CACHE_TTL_SECONDS, MAX_CACHE_VALUE_BYTES, MAX_CACHE_ENTRIES = 3600, 65536, 512
+_CACHE_GET_LUA = """
+local tk, lru_key, seq_key, ittl, pfx = KEYS[1], KEYS[2], KEYS[3], tonumber(ARGV[1]), ARGV[2]
+if redis.call("EXISTS", lru_key) == 0 then local cur, sc = "0", 0 repeat local r = redis.call("SCAN", cur, "MATCH", pfx .. "*", "COUNT", 100) cur = r[1] local f = r[2] table.sort(f) for _, k in ipairs(f) do if k ~= lru_key and k ~= seq_key then local s = redis.pcall("INCR", seq_key) if type(s) == "number" then redis.pcall("ZADD", lru_key, s, k) end end end sc = sc + 1 until cur == "0" or sc >= 20 end
+local val = redis.call("GET", tk)
+if not val then redis.call("ZREM", lru_key, tk) return false end
+local top = redis.call("ZRANGE", lru_key, -1, -1, "WITHSCORES")
+local mx = tonumber(top[2] or "0")
+local seq = redis.pcall("INCR", seq_key)
+if type(seq) ~= "number" or seq <= mx then seq = mx + 1 redis.pcall("SET", seq_key, tostring(seq)) end
+redis.pcall("ZADD", lru_key, seq, tk)
+redis.pcall("EXPIRE", lru_key, ittl)
+redis.pcall("EXPIRE", seq_key, ittl)
+return val
+"""
+_CACHE_SET_LUA = """
+local tk, lru_key, seq_key, val, ttl, max_e, ittl, pfx, ev = KEYS[1], KEYS[2], KEYS[3], ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4]), ARGV[5], 0
+if redis.call("EXISTS", lru_key) == 0 then local cur, sc = "0", 0 repeat local r = redis.call("SCAN", cur, "MATCH", pfx .. "*", "COUNT", 100) cur = r[1] local f = r[2] table.sort(f) for _, k in ipairs(f) do if k ~= lru_key and k ~= seq_key then local s = redis.pcall("INCR", seq_key) if type(s) == "number" then redis.pcall("ZADD", lru_key, s, k) end end end sc = sc + 1 until cur == "0" or sc >= 20 end
+local cap = (redis.call("EXISTS", tk) == 0) and math.max(0, max_e - 1) or max_e
+if redis.call("ZCARD", lru_key) > cap then
+    for _, m in ipairs(redis.call("ZRANGE", lru_key, 0, 15)) do if redis.call("EXISTS", m) == 0 then redis.call("ZREM", lru_key, m) end end
+end
+while redis.call("ZCARD", lru_key) > cap do
+    local p = redis.call("ZPOPMIN", lru_key, 1)
+    if not p or #p == 0 then break end
+    if p[1] ~= tk and redis.call("DEL", p[1]) > 0 then ev = ev + 1 end
+end
+local top = redis.call("ZRANGE", lru_key, -1, -1, "WITHSCORES")
+local mx = tonumber(top[2] or "0")
+local seq = redis.pcall("INCR", seq_key)
+if type(seq) == "table" and seq.err then return redis.error_reply(seq.err) end
+if seq <= mx then seq = mx + 1 local sr = redis.pcall("SET", seq_key, tostring(seq)) if type(sr) == "table" and sr.err then return redis.error_reply(sr.err) end end
+local zr = redis.pcall("ZADD", lru_key, seq, tk)
+if type(zr) == "table" and zr.err then return redis.error_reply(zr.err) end
+local wr = redis.pcall("SET", tk, val, "EX", ttl)
+if type(wr) == "table" and wr.err then redis.call("ZREM", lru_key, tk) return redis.error_reply(wr.err) end
+redis.pcall("EXPIRE", lru_key, ittl)
+redis.pcall("EXPIRE", seq_key, ittl)
+return ev
+"""
+
+
+class CacheBackendError(RuntimeError):
+    pass
+
+
+CACHE_OPERATIONS_TOTAL = Counter(
+    "gateway_cache_operations_total",
+    "Cache ops",
+    ("operation", "result"),
+    registry=registry,
+)
+
+
+class RedisCache:
+    def __init__(
+        self,
+        redis_client: Redis,
+        *,
+        env: str = APP_ENV,
+        default_subject: str = "anonymous",
+        max_ttl_seconds: int = MAX_CACHE_TTL_SECONDS,
+        max_value_bytes: int = MAX_CACHE_VALUE_BYTES,
+        max_entries: int = MAX_CACHE_ENTRIES,
+        raise_on_error: bool = True,
+    ) -> None:
+        if (
+            not _ENV_PATTERN.match(env)
+            or max_ttl_seconds <= 0
+            or max_value_bytes <= 0
+            or max_entries <= 0
+            or max_entries > 4096
+        ):
+            raise ValueError("Invalid cache config")
+        (
+            self._redis,
+            self.env,
+            self.default_subject,
+            self.max_ttl_seconds,
+            self.max_value_bytes,
+            self.max_entries,
+            self.raise_on_error,
+        ) = (
+            redis_client,
+            env,
+            default_subject,
+            max_ttl_seconds,
+            max_value_bytes,
+            max_entries,
+            raise_on_error,
+        )
+        self._lru_key, self._seq_key, self._data_prefix = (
+            f"cv:{env}:cache:_lru",
+            f"cv:{env}:cache:_seq",
+            f"cv:{env}:cache:",
+        )
+
+    def format_key(
+        self,
+        key: str,
+        subject: Optional[str] = None,  # noqa: UP045
+    ) -> str:
+        return build_redis_key(
+            self.env, "cache", self.default_subject if subject is None else subject, key
+        )
+
+    async def get(
+        self,
+        key: str,
+        *,
+        subject: Optional[str] = None,  # noqa: UP045
+    ) -> Optional[bytes]:  # noqa: UP045
+        try:
+            raw = await self._redis.eval(
+                _CACHE_GET_LUA,
+                3,
+                self.format_key(key, subject),
+                self._lru_key,
+                self._seq_key,
+                str(self.max_ttl_seconds),
+                self._data_prefix,
+            )
+        except (RedisError, OSError, asyncio.TimeoutError) as exc:  # noqa: UP041
+            REDIS_ERRORS_TOTAL.labels(component="cache").inc()
+            CACHE_OPERATIONS_TOTAL.labels(operation="get", result="error").inc()
+            if self.raise_on_error:
+                raise CacheBackendError("Redis cache failed") from exc
+            return None
+        CACHE_OPERATIONS_TOTAL.labels(
+            operation="get", result="miss" if raw is None else "hit"
+        ).inc()
+        return (
+            None
+            if raw is None
+            else (raw if isinstance(raw, bytes) else str(raw).encode("utf-8"))
+        )
+
+    async def set(
+        self,
+        key: str,
+        value: bytes,
+        ttl_seconds: int,
+        *,
+        subject: Optional[str] = None,  # noqa: UP045
+    ) -> None:
+        if not isinstance(value, bytes) and not isinstance(value, bytearray):
+            raise TypeError("bytes required")
+        if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int):
+            raise TypeError("int ttl required")
+        if ttl_seconds <= 0 or ttl_seconds > self.max_ttl_seconds:
+            raise ValueError("ttl_seconds out of bounds")
+        if len(value) > self.max_value_bytes:
+            CACHE_OPERATIONS_TOTAL.labels(operation="set", result="rejected_size").inc()
+            raise ValueError("Cache value size exceeds limit")
+        try:
+            ev = await self._redis.eval(
+                _CACHE_SET_LUA,
+                3,
+                self.format_key(key, subject),
+                self._lru_key,
+                self._seq_key,
+                bytes(value),
+                str(ttl_seconds),
+                str(self.max_entries),
+                str(self.max_ttl_seconds),
+                self._data_prefix,
+            )
+            CACHE_OPERATIONS_TOTAL.labels(operation="set", result="stored").inc()
+            if int(ev) > 0:
+                CACHE_OPERATIONS_TOTAL.labels(operation="set", result="evicted").inc(
+                    int(ev)
+                )
+        except (RedisError, OSError, asyncio.TimeoutError) as exc:  # noqa: UP041
+            REDIS_ERRORS_TOTAL.labels(component="cache").inc()
+            CACHE_OPERATIONS_TOTAL.labels(operation="set", result="error").inc()
+            if self.raise_on_error:
+                raise CacheBackendError("Redis cache failed") from exc
+
+
+def validate_embedding_for_indexing(
+    *, embedding: list[float], mock: bool, model_name: str, expected_dim: int
+) -> None:
+    if mock or model_name.strip().lower() in {"", "mock"}:
+        raise ValueError("Mock embeddings prohibited")
+    if expected_dim <= 0 or len(embedding) != expected_dim:
+        raise ValueError("dimension mismatch")
+    nsq = 0.0
+    for v in embedding:
+        if isinstance(v, bool) or (not isinstance(v, float) and not isinstance(v, int)):
+            raise TypeError("numeric required")
+        if not math.isfinite(float(v)):
+            raise ValueError("NaN or Inf")
+        try:
+            f32 = struct.unpack("<f", struct.pack("<f", float(v)))[0]
+        except OverflowError as e:
+            raise ValueError("FLOAT32 overflow") from e
+        if not math.isfinite(f32):
+            raise ValueError("FLOAT32 not finite")
+        nsq += f32 * f32
+    if not math.isfinite(nsq) or nsq <= 0.0:
+        raise ValueError("Zero-norm")
+
+
 requests_total = Counter(
     "gateway_http_requests_total",
     "Gateway HTTP requests",
