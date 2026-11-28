@@ -239,7 +239,12 @@ export function ChatApp() {
                   )}
                 </div>
               ))}
-              {busy && <p className="waiting" role="status">Ждём ответ от Gateway…</p>}
+              {busy && (
+                <p className="waiting" role="status">
+                  Ждём ответ от Gateway…
+                  <span className="waiting-dots" aria-hidden="true"><i /><i /><i /></span>
+                </p>
+              )}
             </section>
           )}
 
