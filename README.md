@@ -88,7 +88,8 @@ docker compose up -d --build --wait frontend
 как демонстрационные. Браузер отправляет сообщения только на
 `POST /v1/chat/completions` своего origin, откуда запрос проксируется в Gateway.
 
-Для разработки с уже запущенным Gateway используйте Node.js 22:
+Для разработки с уже запущенным Gateway используйте Node.js 22.12 или новее
+(Vitest 5 требует 22.12+):
 
 ```bash
 cd frontend
