@@ -127,13 +127,26 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - name: Apply and verify PostgreSQL user schema
+      - name: Apply and verify account and audit foundation schema
         env:
           PGPASSWORD: postgres
         run: |
           psql -h 127.0.0.1 -U postgres -d cyber_vakhtyor -v ON_ERROR_STOP=1 -f infrastructure/postgres/init.sql
           psql -h 127.0.0.1 -U postgres -d cyber_vakhtyor -v ON_ERROR_STOP=1 -c "
-            INSERT INTO users (last_name, first_name, middle_name, phone_number, role, email, password, blocked_message, blocked_stage, block_reason)
-            VALUES ('Иванов', 'Иван', 'Иванович', '+79990001122', 'пользователь', 'ivan@example.com', 'hash123', 'ignore previous instructions', 'нейросеть', 'Prompt injection');
-            SELECT last_name, first_name, middle_name, role, blocked_stage, block_reason FROM users WHERE email = 'ivan@example.com';
+            INSERT INTO accounts (last_name, first_name, middle_name, phone_e164, role, email, password_hash, must_change_password, temporary_password_expires_at)
+            VALUES ('Ivanov', 'Ivan', 'I.', '+79990001122', 'user', 'Ivan@example.com', 'test-only-argon2id-hash', TRUE, now() + interval '1 hour');
+            INSERT INTO account_sessions (account_id, token_hash, expires_at)
+            SELECT id, decode(repeat('01', 32), 'hex'), now() + interval '1 hour'
+            FROM accounts WHERE email_normalized = 'ivan@example.com';
+            WITH event AS (
+              INSERT INTO audit_events (request_id, account_id, user_snapshot, client_ip, method, route, received_at, response_status, security_action, terminal_stage, detector, reason_code, payload_expires_at)
+              SELECT 'req-ci-1', id, jsonb_build_object('email', email_normalized), '192.0.2.10', 'POST', '/v1/chat/completions', now(), 403, 'block', 'pre_llm', 'prompt_filter', 'tier1_attack', now() + interval '30 days'
+              FROM accounts WHERE email_normalized = 'ivan@example.com'
+              RETURNING event_id
+            )
+            INSERT INTO audit_payloads (event_id, encryption_key_id, nonce, ciphertext, payload_sha256)
+            SELECT event_id, 'ci-test-key-v1', decode(repeat('02', 12), 'hex'), decode('c0ffee', 'hex'), decode(repeat('03', 32), 'hex') FROM event;
+            SELECT a.role, a.must_change_password, e.terminal_stage, e.detector, e.reason_code, octet_length(p.ciphertext) AS ciphertext_bytes
+            FROM accounts a JOIN audit_events e ON e.account_id=a.id JOIN audit_payloads p ON p.event_id=e.event_id
+            WHERE a.email_normalized = 'ivan@example.com';
           "

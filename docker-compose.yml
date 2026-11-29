@@ -19,6 +19,7 @@ x-common: &common
 services:
   postgres:
     <<: *common
+    profiles: ["accounts"]
     image: postgres:16-alpine
     user: postgres
     mem_limit: 256m
@@ -40,6 +41,8 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    networks:
+      - accounts_db
 
   redis:
     <<: *common
@@ -224,6 +227,9 @@ services:
 networks:
   backend:
     driver: bridge
+  accounts_db:
+    driver: bridge
+    internal: true
 
 volumes:
   redis-data:
