@@ -109,7 +109,28 @@ async def current_profile(request: Request) -> JSONResponse:
     )
 
 
-@router.post("/v1/chat/completions")
+@router.post(
+    "/v1/chat/completions",
+    openapi_extra={
+        "requestBody": {
+            "content": {
+                "application/json": {
+                    "schema": ChatCompletionRequest.model_json_schema(),
+                    "example": {
+                        "model": "mock",
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": "Explain what Docker Compose does",
+                            }
+                        ],
+                    },
+                }
+            },
+            "required": True,
+        }
+    },
+)
 async def chat_completions(
     request: Request,
     background_tasks: BackgroundTasks,

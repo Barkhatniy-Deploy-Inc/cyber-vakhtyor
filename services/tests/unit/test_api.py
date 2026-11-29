@@ -104,6 +104,23 @@ async def test_invalid_chat_payloads_return_422(payload):
 
 
 @pytest.mark.asyncio
+async def test_openapi_documents_chat_json_body_as_messages_array_with_example():
+    async with app_with_lifespan() as app, client(app) as c:
+        response = await c.get("/openapi.json")
+
+    assert response.status_code == 200
+    operation = response.json()["paths"]["/v1/chat/completions"]["post"]
+    request_body = operation["requestBody"]
+    assert request_body["required"] is True
+    media_type = request_body["content"]["application/json"]
+    schema = media_type["schema"]
+    assert schema["properties"]["messages"]["type"] == "array"
+    assert media_type["example"]["messages"] == [
+        {"role": "user", "content": "Explain what Docker Compose does"}
+    ]
+
+
+@pytest.mark.asyncio
 async def test_client_request_id_is_echoed_and_mock_response_is_openai_shaped():
     settings = make_settings(allow_header_group_override=True)
     async with app_with_lifespan(settings) as app, client(app) as c:
