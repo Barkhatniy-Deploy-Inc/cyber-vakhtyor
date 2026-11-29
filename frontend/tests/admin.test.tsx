@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { AdminPanel } from "../src/AdminPanel";
 import { AuditExplorer } from "../src/AuditExplorer";
@@ -49,4 +49,14 @@ test("combines audit filters, paginates the bounded sample and resets filters", 
   expect(screen.getByText("По этим фильтрам событий нет.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Сбросить фильтры" }));
   expect(screen.getByText("Страница 1 из 2")).toBeTruthy();
+});
+
+test("sorts group names in the audit filter in natural order", () => {
+  const events = ["ops-10", "ops-2", "ops-1", "ops-2"].map((user_group, index) => ({ id: `3-${index}`, user_group }));
+  render(<AuditExplorer audit={{ events, redis_available: true }} token="test-token" onAuthError={vi.fn()} />);
+
+  const groups = within(screen.getByRole("combobox", { name: "Группа" }));
+  expect(groups.getAllByRole("option").map((option) => option.textContent)).toEqual([
+    "Все группы", "ops-1", "ops-2", "ops-10",
+  ]);
 });
