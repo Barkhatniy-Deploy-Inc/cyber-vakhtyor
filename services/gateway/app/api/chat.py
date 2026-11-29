@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
@@ -65,6 +65,20 @@ async def parse_chat_request(request: Request) -> ChatCompletionRequest:
         raise RequestValidationError(exc.errors()) from exc
 
 
+async def document_chat_request_body(
+    payload: Annotated[ChatCompletionRequest, Body(...)],
+    request: Request,
+) -> ChatCompletionRequest:
+    """Expose a typed JSON body in OpenAPI while retaining bounded stream reads."""
+
+    settings = request.app.state.settings
+    raw = await read_limited_body(request, settings.max_request_body_bytes)
+    try:
+        return ChatCompletionRequest.model_validate_json(raw)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+
+
 async def authenticate_request(request: Request) -> None:
     """Reject unauthenticated requests before the body is read or processed."""
 
@@ -100,7 +114,9 @@ async def chat_completions(
     request: Request,
     background_tasks: BackgroundTasks,
     _authenticated: Annotated[None, Depends(authenticate_request)] = None,
-    payload: Annotated[ChatCompletionRequest, Depends(parse_chat_request)] = None,
+    payload: Annotated[
+        ChatCompletionRequest, Depends(document_chat_request_body)
+    ] = None,
 ) -> JSONResponse:
     headers = {key.lower(): value for key, value in request.headers.items()}
     client = client_from_request(request, headers)
