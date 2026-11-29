@@ -6,7 +6,8 @@ rule_files:
   - /etc/prometheus/alerts.yml
 scrape_configs:
   - job_name: gateway
-    sample_limit: 10000
+    # Keep headroom for Python/process collectors and histograms as traffic grows.
+    sample_limit: 50000
     label_limit: 20
     label_name_length_limit: 128
     label_value_length_limit: 256
@@ -14,7 +15,7 @@ scrape_configs:
       - targets: ['gateway:8000']
     metric_relabel_configs:
       - source_labels: [__name__]
-        regex: 'gateway_http_requests_total|gateway_http_request_duration_seconds_(bucket|sum|count)|gateway_dependency_checks_total|process_resident_memory_bytes|process_cpu_seconds_total'
+        regex: 'gateway_http_requests_total|gateway_http_request_duration_seconds_(bucket|sum|count)|gateway_dependency_checks_total|gateway_stage_duration_seconds_(bucket|sum|count)|gateway_overhead_seconds_(bucket|sum|count)|gateway_security_actions_total|gateway_ratelimit_hits_total|gateway_ratelimit_degraded_total|gateway_semantic_cache_requests_total|gateway_semantic_cache_saved_llm_calls_total|gateway_pii_masked_total|process_resident_memory_bytes|process_cpu_seconds_total'
         action: keep
       - action: labelkeep
-        regex: '__name__|job|instance|method|route|status|dependency|result|le'
+        regex: '__name__|job|instance|method|route|status|dependency|result|le|stage|module|action|contour|reason|entity_type'

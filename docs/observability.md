@@ -10,6 +10,8 @@
 docker compose --profile observability up -d --no-deps --no-recreate prometheus
 ```
 
+Для локального просмотра добавлена loopback-привязка `127.0.0.1:9090` (порт можно изменить через `PROMETHEUS_PORT`). Команды `make observability-up` и `make observability-down` упрощают старт и остановку collector. В Prometheus откройте `/graph`, выберите **Table** и используйте пояснения/готовые запросы из `docs/metrics-guide.md`. Сырой `/metrics` — scrape endpoint, он не предназначен для презентации.
+
 Остановка только collector: `docker compose --profile observability stop prometheus`. Не выполняйте `down` для остановки одного collector: команда затрагивает проект. Именованный volume `prometheus-data` сохраняется. Prometheus подключён к существующей сети `backend` (она не имеет Docker-флага `internal`), как и gateway; порт на хост не публикуется. Сеть общая с другими сервисами, поэтому их доступ к Prometheus не изолирован. Для просмотра используйте доверенный клиент внутри этой сети. Применение изменённой конфигурации collector требует отдельно контролируемого пересоздания самого collector; `--no-recreate` его не обновляет.
 
 1. Compose задаёт закреплённый по digest образ `prom/prometheus:v2.55.1`, read-only конфигурацию, том `/prometheus`, лимиты ресурсов и retention 15 дней / 2 GB. Выделить достаточный запас диска; size retention ограничивает блоки TSDB, но не весь WAL и не заменяет дисковую квоту и мониторинг места.
