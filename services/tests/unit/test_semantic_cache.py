@@ -80,7 +80,7 @@ def sample(
 # ---------------------------------------------------------------------------
 
 
-def test_namespace_isolated_by_group_model_system():
+def test_namespace_isolated_by_user_group_model_system():
     base = make_context(
         request={
             "model": "gpt-mini",
@@ -97,6 +97,23 @@ def test_namespace_isolated_by_group_model_system():
 
     other_group = base.model_copy(update={"user_group": "guest"})
     assert build_namespace(other_group) != same
+
+    other_user = base.model_copy(update={"user_id": "another-account"})
+    assert build_namespace(other_user) != same
+
+    # Accounts sharing one policy group must never share cached user data.
+    same_scope_other_account = make_context(
+        request={
+            "model": "gpt-mini",
+            "messages": [
+                {"role": "system", "content": "You are IT support."},
+                {"role": "user", "content": "how do I reset my password?"},
+            ],
+        },
+        user_id="different-account",
+        user_group="admin",
+    )
+    assert build_namespace(same_scope_other_account) != same
 
     other_model = make_context(
         request={
@@ -946,6 +963,7 @@ class StaticResolver:
 def pipe_ctx(
     text: str,
     *,
+    user_id: str = "user-1",
     group: str = "staff",
     headers: dict[str, str] | None = None,
 ) -> GatewayContext:
@@ -953,6 +971,7 @@ def pipe_ctx(
     extra.update(headers or {})
     return make_context(
         headers=extra,
+        user_id=user_id,
         user_group=group,
         request={"model": "gpt-mini", "messages": [{"role": "user", "content": text}]},
     )
