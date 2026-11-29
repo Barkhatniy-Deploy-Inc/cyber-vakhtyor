@@ -1,8 +1,9 @@
 # AI Security Gateway
 
-Локальный Docker-стенд для подготовки AI Security Gateway. Это заготовка, а не
-production-средство защиты: часть модулей пока остаётся no-op или mock, а
-ONNX-граф синтетический и проверяет только инфраструктуру. Не используйте стенд
+Локальный Docker-стенд для подготовки AI Security Gateway. Это хакатонный
+прототип, а не production-средство защиты: в обычном запуске LLM, embeddings и
+часть детекторов работают в mock/heuristic режиме; синтетический ONNX-граф
+проверяет только инфраструктуру. Не используйте стенд
 как production security control и не передавайте ему чувствительные данные.
 
 ## Архитектура
@@ -21,12 +22,13 @@ Gateway публикуется только на loopback-интерфейсе �
 `GATEWAY_PORT`. ML inference на `8001` и Redis на `6379` доступны только в сети
 Compose, их порты на хосте не опубликованы. Gateway проверяет доступность Redis
 и ML для `/ready`; это не означает, что все модули защиты готовы.
-`POST /v1/chat/completions` работает как OpenAI-совместимый прокси (режимы
-`mock` и `openai_compatible`). Сейчас подключены эвристический Prompt Filter,
-трёхконтурный Semantic Rate Limiter (RPM + semantic contours) и URL Verifier.
-Embeddings по умолчанию — детерминированный hash-based mock, а не обученная
-мультиязычная модель. PII-маскирование, semantic cache и topic rails ещё не
-подключены к основному пайплайну.
+`POST /v1/chat/completions` проходит через security pipeline с Prompt Filter,
+PII/secret masking, rate limiter, topic rails, semantic cache и URL Verifier.
+Эти модули подключены к pipeline, но часть stages управляется профилями.
+Embeddings по умолчанию — детерминированный hash-based mock, а URL reputation
+provider — offline mock; они не заменяют production модели или threat feeds.
+Gateway поддерживает mock и OpenAI-compatible upstream; Tooken-compatible
+client/config также есть, но endpoint/credentials требуют отдельной настройки.
 
 ## Структура
 
@@ -98,18 +100,20 @@ npm run dev
 `GATEWAY_DEV_URL=http://127.0.0.1:<порт>` при запуске Vite. Эту переменную
 читает сервер Vite для проксирования. Тесты чата запускаются через `npm test`.
 
-В шапке Nyan.chat можно выбрать системную, светлую или тёмную тему. В режиме
+В Nyan.chat можно выбрать системную, светлую или тёмную тему. В режиме
 `AUTH_MODE=api_key` фронтенд проверяет ключ из `AUTH_API_KEYS` через
-`GET /v1/profile`. Профиль показывает заданную для ключа группу, его
-идентификатор и действующую политику Gateway. `AUTH_MODE=off` сохраняет
-гостевой доступ.
+`GET /v1/profile`. Профиль показывает назначенную ключу группу, его
+идентификатор и действующую политику Gateway. `AUTH_MODE=off` оставлен только
+для локального mock demo; это не production режим и не система пользовательских
+аккаунтов.
 
 Откройте «Вход для администратора» и введите `ADMIN_API_TOKEN`. Дашборд и
 журнал используют до 500 последних событий Redis. Фильтры и сортировка
 работают в пределах этой выборки. Карточка события отдельно запрашивает
 тайминги и диагностические коды. Для старых записей новые поля могут
-отсутствовать. В журнале хранятся метаданные, а назначение политик выполняет
-Gateway. В профиле публичного туннеля разрешены только конкретные маршруты
+отсутствовать. В текущем журнале хранятся metadata и hash prompt, но не полные
+prompt/response или IP. Зашифрованное 30-дневное body storage и полноценные
+аккаунты ещё являются отдельной backend задачей (#37–#42). В профиле публичного туннеля разрешены только конкретные маршруты
 чата, профиля и используемые панелью маршруты Admin API. Проверка админ-токена
 остаётся на стороне Gateway. Ключи хранятся в памяти открытой вкладки.
 
@@ -175,24 +179,23 @@ prompt injection блокируется с HTTP 403; URL на loopback/private I
 обезвреживается URL Verifier. Это демонстрация текущей эвристической реализации,
 а не независимое подтверждение качества детектора.
 
-#### Профили guest / employee / admin
+#### Профили security policies
 
-По умолчанию `ALLOW_HEADER_GROUP_OVERRIDE=false`: незнакомый клиент получает
-строгий профиль `guest`, а Admin API закрыт, если не задан token. Для локального
-checkpoint demo можно включить временный override и временный admin token в
-локальном `.env` (не коммитьте его):
+Профили `guest`, `employee`, `autonomous_agent` и `admin` — это security
+policies, а не роли доступа к приложению. Незнакомый client получает строгий
+fallback `guest`; группа должна разрешаться Gateway по server-side API-key
+mapping. Клиентский `X-User-Group` не назначает права при стандартной настройке.
+Admin API закрыт, если не задан token. Для локального checkpoint demo задайте
+временный token в корневом `.env` (не коммитьте его):
 
 ```dotenv
-ALLOW_HEADER_GROUP_OVERRIDE=true
 ADMIN_API_TOKEN=<временный-локальный-токен>
 ```
 
 Пересоздайте только gateway: `docker compose up -d --force-recreate gateway`.
-В запросах можно указывать `X-User-Group: guest|employee|admin`; Swagger покажет
-`/v1/admin/policies`, `/v1/admin/audit` и `/v1/admin/cache`. Для hot reload
-используйте `PUT /v1/admin/policies/guest` с `X-Admin-Token`. После показа удалите
-временные значения и пересоздайте gateway: заголовочное назначение групп
-выключено по умолчанию, чтобы клиент не мог сам назначить себе `admin`.
+Swagger содержит `/v1/admin/policies`, `/v1/admin/audit` и `/v1/admin/cache`.
+Для hot reload используйте `PUT /v1/admin/policies/{group_id}` с
+`X-Admin-Token`. После показа удалите временный token и пересоздайте Gateway.
 
 Для остановки используйте `make down`; именованный Redis volume сохраняется.
 Эта сборка — хакатонный прототип, не production-защита. Не отправляйте реальные
