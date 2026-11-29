@@ -712,6 +712,7 @@ class SecurityPipeline:
     ) -> PipelineResult:
         total_ms = (time.perf_counter() - t_start) * 1000.0
         ctx.overhead_ms = max(0.0, total_ms - ctx.upstream_latency_ms)
+        ctx.response_status = status_code
         if status_code >= 500:
             status = "error"
         elif status_code >= 400:

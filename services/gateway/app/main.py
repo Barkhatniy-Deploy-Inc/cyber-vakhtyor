@@ -56,6 +56,7 @@ SAFE_ROUTES = frozenset(
         "/v1/profile",
         "/v1/admin/policies",
         "/v1/admin/audit",
+        "/v1/admin/audit/{event_id}",
         "/v1/admin/cache",
         "/v1/embeddings",
         "/v1/detect/prompt-injection",

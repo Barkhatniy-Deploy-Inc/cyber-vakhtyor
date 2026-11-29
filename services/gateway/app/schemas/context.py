@@ -46,6 +46,7 @@ class GatewayContext(BaseModel):
     cache_similarity: float | None = None
     upstream_latency_ms: float = 0.0
     overhead_ms: float = 0.0
+    response_status: int | None = None
     upstream_response: dict[str, Any] | None = None
     final_response: dict[str, Any] | None = None
 

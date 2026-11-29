@@ -1,11 +1,14 @@
 """Small, deliberately restrictive HTTP proxy for the chat endpoint."""
 import http.client
+import re
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BODY = 10 * 1024 * 1024
 TIMEOUT = 30
 PATH = b'/v1/chat/completions'
+ADMIN_AUDIT = re.compile(rb'/v1/admin/audit(?:\?limit=[0-9]{1,3}|/[0-9]{1,20}-[0-9]{1,20})?')
+ADMIN_POLICY = re.compile(rb'/v1/admin/policies/[a-z0-9][a-z0-9_-]{0,63}')
 HOP_HEADERS = frozenset(('connection', 'keep-alive', 'proxy-authenticate',
                          'proxy-authorization', 'te', 'trailer',
                          'transfer-encoding', 'upgrade', 'proxy-connection'))
@@ -60,7 +63,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if len(parts) != 3 or parts[0] != b'GET':
             return self.reject(404)
         path = parts[1]
-        if path in (b'/docs', b'/openapi.json', b'/v1/profile') or path.startswith(b'/v1/admin/'):
+        if path in (b'/docs', b'/openapi.json', b'/v1/profile', b'/v1/admin/policies') or ADMIN_AUDIT.fullmatch(path):
             upstream = self.server.upstream
         elif path == b'/' or (path.startswith(b'/assets/') and b'..' not in path and b'%' not in path and b'?' not in path):
             upstream = self.server.frontend
@@ -78,7 +81,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         parts = self.raw_requestline.rstrip(b'\r\n').split(b' ')
-        if len(parts) != 3 or parts[0] != b'PUT' or not parts[1].startswith(b'/v1/admin/'):
+        if len(parts) != 3 or parts[0] != b'PUT' or not ADMIN_POLICY.fullmatch(parts[1]):
             return self.reject(404)
         self._forward_body('PUT', parts[1].decode('ascii'))
 

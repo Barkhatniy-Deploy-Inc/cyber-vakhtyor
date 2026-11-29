@@ -3,8 +3,8 @@
 All routes require the ``X-Admin-Token`` header compared against
 ``settings.admin_api_token`` with ``hmac.compare_digest``. When no token is
 configured the whole API is disabled (403), so the safe default is "closed".
-The public edge (TailScale/ngrok traffic policy) only forwards
-``POST /v1/chat/completions`` anyway; these endpoints are internal tooling.
+The browser ingress forwards a limited set of admin routes. Every call
+requires token verification regardless of ingress.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import json
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
 
 from ..config import GatewaySettings
@@ -31,6 +31,28 @@ router = APIRouter(prefix="/v1/admin", tags=["admin"])
 ADMIN_TOKEN_HEADER = "x-admin-token"
 AUDIT_LIMIT_DEFAULT = 50
 AUDIT_LIMIT_MAX = 500
+AUDIT_ID_PATTERN = r"^[0-9]{1,20}-[0-9]{1,20}$"
+AUDIT_DETAIL_FIELDS = frozenset({"decisions", "stages"})
+AUDIT_SUMMARY_FIELDS = frozenset(
+    {
+        "request_id",
+        "timestamp",
+        "user_id",
+        "user_group",
+        "action",
+        "modules_triggered",
+        "overhead_ms",
+        "cache_hit",
+        "prompt_sha256",
+        "response_status",
+        "policy_profile",
+        "policy_version",
+        "terminal_stage",
+        "detector",
+        "reason",
+        "rule_id",
+    }
+)
 SEMANTIC_CACHE_PREFIXES = ("scache:*", "cache:semantic:*")
 
 
@@ -126,8 +148,10 @@ async def put_policy(
 @router.get("/audit", dependencies=[Depends(require_admin_token)])
 async def read_audit(
     request: Request,
+    response: Response,
     limit: Annotated[int, Query(ge=1, le=AUDIT_LIMIT_MAX)] = AUDIT_LIMIT_DEFAULT,
 ) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
     services = _services(request)
     redis_pool = services.redis_pool
     if redis_pool is None:
@@ -144,6 +168,35 @@ async def read_audit(
         "events": [_audit_event(entry) for entry in entries or []],
         "redis_available": True,
     }
+
+
+@router.get("/audit/{event_id}", dependencies=[Depends(require_admin_token)])
+async def read_audit_detail(
+    request: Request,
+    response: Response,
+    event_id: Annotated[str, PathParam(pattern=AUDIT_ID_PATTERN)],
+) -> dict[str, Any]:
+    """Read a single metadata-only event from the existing Redis journal."""
+    services = _services(request)
+    if services.redis_pool is None:
+        raise HTTPException(status_code=503, detail="Audit backend unavailable")
+    try:
+        entries = await services.redis_pool.client.xrange(
+            services.settings.audit_stream, event_id, event_id, count=1
+        )
+    except Exception:  # noqa: BLE001 - never leak raw errors to callers
+        raise HTTPException(
+            status_code=503, detail="Audit backend unavailable"
+        ) from None
+    if not entries:
+        raise HTTPException(status_code=404, detail="Audit event not found")
+    response.headers["Cache-Control"] = "no-store"
+    logger.info(
+        json.dumps(
+            {"event": "audit_detail_read", "event_id": event_id}, separators=(",", ":")
+        )
+    )
+    return {"event": _audit_event(entries[0], detail=True)}
 
 
 @router.delete("/cache", dependencies=[Depends(require_admin_token)])
@@ -203,25 +256,29 @@ def _invalidate_topic_matrices(request: Request, group_id: str) -> None:
         invalidate(group_id)
 
 
-def _audit_event(entry: Any) -> dict[str, Any]:
+def _audit_event(entry: Any, *, detail: bool = False) -> dict[str, Any]:
     """Project a Redis Stream entry into a structured, PII-free event."""
 
     try:
         entry_id, fields = entry
     except (TypeError, ValueError):
-        return {"raw": repr(entry)[:200]}
+        return {"id": "unavailable"}
     event: dict[str, Any] = {
         "id": entry_id.decode() if isinstance(entry_id, bytes) else str(entry_id)
     }
     if isinstance(fields, dict):
         for key, value in fields.items():
             name = key.decode() if isinstance(key, bytes) else str(key)
+            if name not in AUDIT_SUMMARY_FIELDS and (
+                not detail or name not in AUDIT_DETAIL_FIELDS
+            ):
+                continue
             text = value.decode() if isinstance(value, bytes) else str(value)
-            if name in {"modules_triggered", "policy"}:
+            if name == "modules_triggered" or name in AUDIT_DETAIL_FIELDS:
                 try:
                     event[name] = json.loads(text)
                     continue
                 except ValueError:
-                    pass
+                    continue
             event[name] = text
     return event

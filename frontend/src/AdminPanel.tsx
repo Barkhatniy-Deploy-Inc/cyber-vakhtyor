@@ -1,14 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { AuditExplorer, actionLabel } from "./AuditExplorer";
 import { gatewayJSON, GatewayError, policyRequest, type Audit, type AuditEvent, type Policies, type Policy } from "./gateway";
 
 const auditLimit = 500;
 const groupPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const actionLabels: Record<string, string> = {
-  allow: "Разрешено",
-  blocked: "Заблокировано",
-  rate_limited: "Ограничено",
-  masked: "Замаскировано",
-};
 const modules = [
   ["prompt_filter", "Фильтр запросов"],
   ["pii_masking", "Маскирование данных"],
@@ -16,6 +11,10 @@ const modules = [
   ["semantic_cache", "Семантический кеш"],
   ["url_verifier", "Проверка ссылок"],
   ["topic_rails", "Ограничения по темам"],
+] as const;
+const numericFields = [
+  ["rate_limit", "requests_per_minute", "Запросов в минуту"],
+  ["semantic_cache", "ttl_seconds", "TTL кеша, секунды"],
 ] as const;
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -72,6 +71,10 @@ function PolicyEditor({ groups, token, onSaved, onAuthError }: {
     setDraft(JSON.stringify(content, null, 2));
     setError("");
     setNotice("");
+  }
+
+  function updateField(section: string, field: string, value: unknown) {
+    setDraft(JSON.stringify({ ...parsed, [section]: { ...record(parsed?.[section]), [field]: value } }, null, 2));
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -141,8 +144,22 @@ function PolicyEditor({ groups, token, onSaved, onAuthError }: {
               return (
                 <label key={name}>
                   <input type="checkbox" checked={section?.enabled === true} disabled={busy || !section}
-                    onChange={(event) => setDraft(JSON.stringify({ ...parsed, [name]: { ...section, enabled: event.target.checked } }, null, 2))} />
+                    onChange={(event) => updateField(name, "enabled", event.target.checked)} />
                   {label}
+                </label>
+              );
+            })}
+          </div>
+        )}
+        {selected && (
+          <div className="policy-fields">
+            {numericFields.map(([section, field, label]) => {
+              const value = record(parsed?.[section])?.[field];
+              if (typeof value !== "number" && value !== "") return null;
+              return (
+                <label className="field" key={field}>{label}
+                  <input type="number" min={1} step={1} required readOnly={busy} value={value}
+                    onChange={(event) => updateField(section, field, event.target.value === "" ? "" : event.target.valueAsNumber)} />
                 </label>
               );
             })}
@@ -158,16 +175,6 @@ function PolicyEditor({ groups, token, onSaved, onAuthError }: {
       </form>
     </div>
   );
-}
-
-function formatTime(value?: string) {
-  if (!value) return "—";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "medium" });
-}
-
-function actionLabel(action?: string) {
-  return action && Object.hasOwn(actionLabels, action) ? actionLabels[action] : action || "Нет данных";
 }
 
 function countBy(events: AuditEvent[], field: "action" | "user_group") {
@@ -193,29 +200,6 @@ function Breakdown({ title, counts, total }: { title: string; counts: [string, n
   );
 }
 
-function AuditTable({ audit }: { audit: Audit }) {
-  if (!audit.redis_available) return <p role="alert" className="error">Журнал аудита недоступен.</p>;
-  if (!audit.events.length) return <p>Зафиксированных событий пока нет.</p>;
-  return (
-    <div className="audit-scroll" role="region" aria-label="События аудита" tabIndex={0}>
-      <table>
-        <thead><tr><th>Время</th><th>Группа</th><th>Действие</th><th>Накладные расходы</th><th>Запрос</th></tr></thead>
-        <tbody>
-          {audit.events.map((event) => (
-            <tr key={event.id}>
-              <td>{formatTime(event.timestamp)}</td>
-              <td>{event.user_group || "—"}</td>
-              <td>{actionLabel(event.action)}</td>
-              <td>{event.overhead_ms ? `${event.overhead_ms} мс` : "—"}</td>
-              <td><code>{event.request_id || "—"}</code></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
 export function AdminPanel({ token, onSignOut, onAuthError }: {
   token: string;
   onSignOut: () => void;
@@ -223,6 +207,7 @@ export function AdminPanel({ token, onSignOut, onAuthError }: {
 }) {
   const [tab, setTab] = useState<"overview" | "audit" | "policies">("overview");
   const [revision, setRevision] = useState(0);
+  const [period, setPeriod] = useState("all");
   const [policies, setPolicies] = useState<Policies | null>(null);
   const [audit, setAudit] = useState<Audit | null>(null);
   const [policyError, setPolicyError] = useState("");
@@ -261,6 +246,9 @@ export function AdminPanel({ token, onSignOut, onAuthError }: {
   }, [token, revision, onAuthError]);
 
   const events = audit?.redis_available ? audit.events : [];
+  const cutoff = period === "all" ? null : Date.now() - Number(period) * 3_600_000;
+  const overview = cutoff === null ? events : events.filter((event) => Date.parse(event.timestamp ?? "") >= cutoff);
+  const statusKnown = overview.filter(({ response_status }) => Boolean(response_status));
   const tabs = [["overview", "Обзор"], ["audit", "Журнал"], ["policies", "Политики"]] as const;
   return (
     <section className="console-view admin-view">
@@ -278,30 +266,42 @@ export function AdminPanel({ token, onSignOut, onAuthError }: {
       {busy && <p role="status">Загружаем данные Gateway…</p>}
       {tab === "overview" && (
         <section aria-label="Обзор Gateway">
-          <h2>Обзор Gateway</h2>
-          <p className="console-description">Статистика по последним {auditLimit} событиям в журнале аудита.</p>
+          <div className="panel-heading">
+            <h2>Обзор Gateway</h2>
+            <label className="theme-control">Период
+              <select value={period} onChange={(event) => setPeriod(event.target.value)}>
+                <option value="all">Вся выборка</option>
+                <option value="24">24 часа</option>
+                <option value="168">7 дней</option>
+              </select>
+            </label>
+          </div>
+          <p className="console-description">До {auditLimit} последних событий Redis. Период уточняет эту выборку.</p>
           {(auditError || policyError) && <p className="error" role="alert">{[auditError, policyError].filter(Boolean).join(" · ")}</p>}
-          <dl className="metric-grid">
-            <div className="panel"><dt>События в выборке</dt><dd>{audit?.redis_available ? events.length : "—"}</dd></div>
-            <div className="panel"><dt>Заблокировано</dt><dd>{audit?.redis_available ? events.filter(({ action }) => action === "blocked").length : "—"}</dd></div>
-            <div className="panel"><dt>Попадания в кеш</dt><dd>{audit?.redis_available ? events.filter(({ cache_hit }) => cache_hit === "true").length : "—"}</dd></div>
+          <dl className="metric-grid metric-grid-wide">
+            <div className="panel"><dt>Запросы в выборке</dt><dd>{audit?.redis_available ? overview.length : "—"}</dd></div>
+            <div className="panel"><dt>Блокировки</dt><dd>{audit?.redis_available ? overview.filter(({ action }) => action === "blocked").length : "—"}</dd></div>
+            <div className="panel"><dt>Лимит запросов</dt><dd>{audit?.redis_available ? overview.filter(({ action }) => action === "rate_limited").length : "—"}</dd></div>
+            <div className="panel"><dt>Ошибки HTTP 5xx</dt><dd>{audit?.redis_available && (!overview.length || statusKnown.length) ? statusKnown.filter(({ response_status }) => Number(response_status) >= 500).length : "—"}</dd></div>
+            <div className="panel"><dt>Журнал Redis</dt><dd className="metric-text">{audit?.redis_available ? "Доступен" : audit || auditError ? "Недоступен" : "—"}</dd></div>
             <div className="panel"><dt>Групповые политики</dt><dd>{policies?.count ?? "—"}</dd></div>
           </dl>
+          {statusKnown.length < overview.length && <p className="console-description">HTTP-статус записан для {statusKnown.length} из {overview.length} событий периода.</p>}
           {audit?.redis_available && (
             <div className="breakdown-grid">
-              <Breakdown title="По действиям" total={events.length}
-                counts={countBy(events, "action").map(([action, count]) => [actionLabel(action), count])} />
-              <Breakdown title="По группам" total={events.length} counts={countBy(events, "user_group")} />
+              <Breakdown title="По действиям" total={overview.length}
+                counts={countBy(overview, "action").map(([action, count]) => [actionLabel(action), count])} />
+              <Breakdown title="По группам" total={overview.length} counts={countBy(overview, "user_group")} />
             </div>
           )}
           {audit?.redis_available === false && <p className="error" role="alert">Журнал аудита недоступен.</p>}
         </section>
       )}
       {tab === "audit" && (
-        <section className="panel">
+        <section className="panel audit-panel">
           <h2>Журнал аудита</h2>
           {auditError && <p className="error" role="alert">{auditError}</p>}
-          {audit && <AuditTable audit={audit} />}
+          {audit && <AuditExplorer audit={audit} token={token} onAuthError={onAuthError} />}
         </section>
       )}
       <section hidden={tab !== "policies"}>

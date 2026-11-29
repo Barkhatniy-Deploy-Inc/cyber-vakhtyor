@@ -521,3 +521,90 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .field input
   .workarea-header { gap: 5px; }
   .workarea-status { gap: 5px; }
 }
+
+.signin-view {
+  display: grid;
+  place-items: safe center;
+  background: linear-gradient(140deg, var(--accent-soft), transparent 56%);
+}
+
+.signin-panel { width: min(28rem, 100%); padding: clamp(20px, 3vw, 36px); }
+.signin-form .brand-mark { margin-bottom: 18px; }
+.signin-form p { color: var(--muted); }
+.signin-form .error { color: light-dark(#8c3030, #ffd0ce); }
+.signin-form .actions { justify-content: flex-end; margin-top: 18px; }
+.signin-panel .primary-button { width: 100%; }
+.policy-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+
+.metric-grid-wide { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.metric-grid dd.metric-text { font-size: 19px; overflow-wrap: anywhere; }
+.audit-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px 12px; }
+.audit-filters .field { margin: 7px 0; min-width: 0; }
+.audit-filters .audit-search { grid-column: span 1; }
+.audit-filters select, .audit-filters input {
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: inherit;
+  font-size: 14px;
+}
+
+.audit-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 15px 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.sort-button {
+  min-height: 34px;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  text-align: left;
+  font-weight: 650;
+}
+.sort-button:hover { background: var(--soft); }
+.audit-panel .audit-scroll th, .audit-panel .audit-scroll td { padding: 8px 9px; }
+.audit-panel .audit-scroll td .secondary-button { min-height: 33px; }
+
+.audit-drawer {
+  width: min(34rem, 100%);
+  max-width: 100%;
+  height: 100%;
+  height: 100dvh;
+  max-height: none;
+  inset: 0 0 0 auto;
+  margin: 0;
+  padding: clamp(16px, 3vw, 24px);
+  overflow: auto;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  color: inherit;
+}
+.audit-drawer::backdrop { background: #0b1728a8; }
+.audit-drawer h2, .audit-drawer h3 { margin: 9px 0; }
+.audit-detail { display: grid; gap: 7px; margin-block: 13px 22px; }
+.audit-detail > div { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 1.5fr); gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.audit-detail dt { color: var(--muted); }
+.audit-detail dd { margin: 0; overflow-wrap: anywhere; }
+.audit-timeline { padding-inline-start: 25px; }
+.audit-timeline li { padding: 6px 0; overflow-wrap: anywhere; }
+.audit-timeline span { color: var(--muted); }
+
+@media (max-width: 900px) {
+  .metric-grid-wide, .audit-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 420px) {
+  .audit-filters { grid-template-columns: minmax(0, 1fr); }
+  .signin-form .brand-mark { margin-bottom: 12px; }
+}

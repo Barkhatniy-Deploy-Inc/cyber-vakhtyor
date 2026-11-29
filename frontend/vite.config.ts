@@ -12,6 +12,7 @@ export default defineConfig(({ mode }) => {
         "^/v1/profile$": gateway,
         "^/v1/admin/policies(?:/[a-z0-9][a-z0-9_-]{0,63})?$": gateway,
         "^/v1/admin/audit(?:\\?.*)?$": gateway,
+        "^/v1/admin/audit/[0-9]{1,20}-[0-9]{1,20}$": gateway,
       },
     },
   };

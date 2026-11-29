@@ -19,67 +19,77 @@ function readTheme(): Theme {
   }
 }
 
-function AccessDialog({ type, onClose, onSubmit }: {
+function AccessForm({ type, onSubmit, onCancel, error: notice }: {
   type: Access;
-  onClose: () => void;
-  onSubmit: (credential: string) => Promise<void>;
+  onSubmit: (credential: string, signal: AbortSignal) => Promise<void>;
+  onCancel?: () => void;
+  error?: string;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [credential, setCredential] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const attempt = useRef<AbortController>(null);
 
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => { if (element?.open) element.close(); };
-  }, []);
+  useEffect(() => () => attempt.current?.abort(), []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !credential.trim()) return;
     setBusy(true);
     setError("");
+    const controller = new AbortController();
+    attempt.current = controller;
     try {
-      await onSubmit(credential.trim());
+      await onSubmit(credential.trim(), controller.signal);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Не удалось проверить доступ.");
+      if (!controller.signal.aborted) {
+        setError(failure instanceof Error ? failure.message : "Не удалось проверить доступ.");
+      }
     } finally {
-      setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
   const admin = type === "admin";
   return (
-    <dialog
-      className="access-dialog"
-      ref={dialog}
-      aria-labelledby="access-title"
-      aria-describedby="access-description"
+    <form className="signin-form" onSubmit={submit}>
+      <span className="brand-mark"><Icon name={admin ? "shield" : "profile"} /></span>
+      <h2 id="signin-title">{admin ? "Вход в администрирование" : "Вход в Nyan.chat"}</h2>
+      <p>{admin ? "Административный доступ подтверждает Gateway." : "Введите API-ключ, выданный администратором Gateway."}</p>
+      <label className="field">
+        {admin ? "Админ-токен" : "API-ключ"}
+        <input type="password" autoFocus autoComplete="off" spellCheck={false} required
+          maxLength={admin ? undefined : 512} value={credential} readOnly={busy}
+          onChange={(event) => setCredential(event.target.value)} />
+      </label>
+      {(error || notice) && <p className="error" role="alert">{error || notice}</p>}
+      <div className="actions">
+        {onCancel && <button type="button" className="secondary-button" disabled={busy} onClick={onCancel}>Отмена</button>}
+        <button type="submit" className="primary-button" disabled={busy || !credential.trim()}>
+          {busy ? "Проверяем…" : "Войти"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function ChangeKeyDialog({ onClose, onSubmit }: {
+  onClose: () => void;
+  onSubmit: (credential: string, signal: AbortSignal) => Promise<void>;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => { if (element?.open) element.close(); };
+  }, []);
+  return (
+    <dialog className="access-dialog" ref={dialog} aria-labelledby="signin-title"
       onCancel={(event) => {
         event.preventDefault();
-        if (!busy) onClose();
-      }}
-    >
-      <form onSubmit={submit}>
-        <h2 id="access-title">{admin ? "Вход в администрирование" : "Вход по API-ключу"}</h2>
-        <p id="access-description">
-          {admin ? "Введите админ-токен Gateway." : "Введите API-ключ, выданный администратором Gateway."}
-        </p>
-        <label className="field">
-          {admin ? "Админ-токен" : "API-ключ"}
-          <input type="password" autoFocus autoComplete="off" spellCheck={false} required
-            maxLength={admin ? undefined : 512} value={credential} readOnly={busy}
-            onChange={(event) => setCredential(event.target.value)} />
-        </label>
-        {error && <p className="error" role="alert">{error}</p>}
-        <div className="actions">
-          <button type="button" className="secondary-button" disabled={busy} onClick={onClose}>Отмена</button>
-          <button type="submit" className="primary-button" disabled={busy || !credential.trim()}>
-            {busy ? "Проверяем…" : "Войти"}
-          </button>
-        </div>
-      </form>
+        if (!event.currentTarget.querySelector("input:read-only")) onClose();
+      }}>
+      <AccessForm type="account" onSubmit={onSubmit} onCancel={onClose} />
     </dialog>
   );
 }
@@ -87,7 +97,7 @@ function AccessDialog({ type, onClose, onSubmit }: {
 export function App() {
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [view, setView] = useState<View>("chat");
-  const [dialog, setDialog] = useState<Access | null>(null);
+  const [changingKey, setChangingKey] = useState(false);
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
   const [profileError, setProfileError] = useState("");
   const [account, setAccount] = useState<Account | null>(null);
@@ -129,30 +139,32 @@ export function App() {
     };
   }, []);
 
-  async function signIn(credential: string) {
-    if (dialog === "admin") {
+  async function signIn(type: Access, credential: string, signal: AbortSignal) {
+    if (type === "admin") {
       try {
-        await policyRequest(credential);
+        await policyRequest(credential, signal);
       } catch (failure) {
         if (failure instanceof GatewayError && failure.status === 404) {
-          throw new Error("Администрирование доступно через локальный адрес фронтенда.");
+          throw new Error("Маршрут администрирования недоступен на этом адресе Gateway.");
         }
         throw failure;
       }
+      if (signal.aborted) return;
       setAdminToken(credential);
       setAdminError("");
     } else {
-      const result = await profileRequest(credential);
+      const result = await profileRequest(credential, signal);
+      if (signal.aborted) return;
       if (!result.profile) throw new Error("Вход по API-ключу отключён в Gateway.");
       setProfile(result);
       setProfileError("");
+      setChangingKey(false);
       if (account?.identity.key_id !== result.profile.key_id) {
         setChatVersion((version) => version + 1);
         setAdminToken("");
       }
       setAccount({ key: credential, identity: result.profile });
     }
-    setDialog(null);
   }
 
   function signOut() {
@@ -189,7 +201,7 @@ export function App() {
             <Icon name="profile" /><span>Профиль</span>
           </button>
           <button type="button" className={view === "admin" ? "nav-item current" : "nav-item"} aria-current={view === "admin" ? "page" : undefined} onClick={() => setView("admin")}>
-            <Icon name="settings" /><span>Администрирование</span>
+            <Icon name="settings" /><span>{adminToken ? "Администрирование" : "Вход для администратора"}</span>
           </button>
         </nav>
       </aside>
@@ -215,16 +227,13 @@ export function App() {
               setProfile({ auth_required: true, profile: null });
               setAccount(null);
               setAdminToken("");
-              setDialog("account");
             }} />
         </div>
         {view === "chat" && checkingProfile && <div className="console-view"><p role="status">Проверяем доступ к Gateway…</p></div>}
         {view === "chat" && requiresLogin && (
-          <section className="console-view">
-            <div className="panel access-panel">
-              <h2>Войдите, чтобы продолжить</h2>
-              <p>Для отправки сообщений в этом Gateway требуется API-ключ.</p>
-              <button type="button" className="primary-button" onClick={() => setDialog("account")}>Войти по API-ключу</button>
+          <section className="console-view signin-view" aria-labelledby="signin-title">
+            <div className="panel signin-panel">
+              <AccessForm key="account" type="account" onSubmit={(value, signal) => signIn("account", value, signal)} />
             </div>
           </section>
         )}
@@ -242,7 +251,7 @@ export function App() {
               <p>Группу назначает Gateway. Смена ключа и выход очищают переписку в этой вкладке.</p>
               <div className="actions">
                 {(account || profileError) && <button type="button" className="secondary-button" onClick={() => void refreshProfile()}>Обновить профиль</button>}
-                {profile?.auth_required !== false && <button type="button" className="primary-button" onClick={() => setDialog("account")}>{account ? "Сменить ключ" : "Войти по API-ключу"}</button>}
+                {profile?.auth_required !== false && <button type="button" className="primary-button" onClick={() => account ? setChangingKey(true) : setView("chat")}>{account ? "Сменить ключ" : "Войти по API-ключу"}</button>}
                 {account && <button type="button" className="secondary-button" onClick={signOut}>Выйти</button>}
               </div>
             </div>
@@ -251,17 +260,14 @@ export function App() {
         {view === "admin" && (
           adminToken
             ? <AdminPanel token={adminToken} onSignOut={() => setAdminToken("")} onAuthError={revokeAdmin} />
-            : <section className="console-view">
-                <div className="panel access-panel">
-                  <h2>Административный доступ</h2>
-                  <p>Используйте админ-токен Gateway, чтобы открыть дашборд, журнал и групповые политики.</p>
-                  {adminError && <p className="error" role="alert">{adminError}</p>}
-                  <button type="button" className="primary-button" onClick={() => setDialog("admin")}>Войти в администрирование</button>
+            : <section className="console-view signin-view" aria-labelledby="signin-title">
+                <div className="panel signin-panel">
+                  <AccessForm key="admin" type="admin" error={adminError} onSubmit={(value, signal) => signIn("admin", value, signal)} />
                 </div>
               </section>
         )}
       </main>
-      {dialog && <AccessDialog type={dialog} onClose={() => setDialog(null)} onSubmit={signIn} />}
+      {changingKey && <ChangeKeyDialog onClose={() => setChangingKey(false)} onSubmit={(value, signal) => signIn("account", value, signal)} />}
     </div>
   );
 }
