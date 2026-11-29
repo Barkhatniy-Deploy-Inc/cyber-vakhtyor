@@ -70,7 +70,11 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(self.request('GET', '/v1/profile?key=example')[0], 404)
         self.assertEqual(self.request('GET', '/v1/admin/policies')[0], 200)
         self.assertEqual(self.request('GET', '/v1/admin/audit?limit=5')[0], 200)
+        self.assertEqual(self.request('GET', '/v1/admin/audit/10-1')[0], 200)
+        self.assertEqual(self.request('GET', '/v1/admin/audit/10-1/other')[0], 404)
+        self.assertEqual(self.request('GET', '/v1/admin/audit/10%2d1')[0], 404)
         self.assertEqual(self.request('PUT', '/v1/admin/policies/guest', b'{}')[0], 501)
+        self.assertEqual(self.request('PUT', '/v1/admin/audit/10-1', b'{}')[0], 404)
         self.assertEqual(self.request('GET', '/metrics')[0], 404)
 
     def test_rejects_paths_and_methods(self):

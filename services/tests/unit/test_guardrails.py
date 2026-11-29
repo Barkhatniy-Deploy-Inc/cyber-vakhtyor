@@ -143,6 +143,14 @@ class FakeRedis:
         entries = list(reversed(self._streams.get(str(stream), [])))
         return entries[:count] if count is not None else entries
 
+    async def xrange(
+        self, stream: str, minimum: str, maximum: str, count: int
+    ) -> list[tuple[str, dict[str, str]]]:
+        assert minimum == maximum
+        return [
+            entry for entry in self._streams.get(stream, []) if entry[0] == minimum
+        ][:count]
+
     async def scan_iter(self, match: str | None = None) -> AsyncIterator[str]:
         import fnmatch
 
@@ -850,6 +858,46 @@ async def test_same_injection_blocked_for_guest_but_audited_for_admin():
             event for event in body["events"] if event.get("user_group") == "guest"
         )
         assert guest_event["action"] == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_audit_detail_is_admin_only_and_keeps_metadata_separate():
+    async with guardrails_app() as (app, redis), client(app) as c:
+        chat = await c.post(
+            "/v1/chat/completions",
+            headers={"X-User-Group": "guest"},
+            json=chat_payload(INJECTION_PROMPT),
+        )
+        token = {"X-Admin-Token": ADMIN_TOKEN}
+        await redis.xadd(
+            app.state.services.settings.audit_stream,
+            {"request_id": "legacy", "prompt": "private payload", "stages": "[]"},
+        )
+        response = await c.get("/v1/admin/audit", headers=token)
+        assert response.headers["Cache-Control"] == "no-store"
+        events = response.json()["events"]
+        assert all("stages" not in event and "prompt" not in event for event in events)
+        event = next(
+            event
+            for event in events
+            if event["request_id"] == chat.headers["X-Request-Id"]
+        )
+        path = f"/v1/admin/audit/{event['id']}"
+        assert (await c.get(path)).status_code == 401
+        assert (
+            await c.get(path, headers={"X-Admin-Token": "wrong"})
+        ).status_code == 403
+        assert (await c.get("/v1/admin/audit/10-1", headers=token)).status_code == 404
+        detail = await c.get(path, headers=token)
+        assert detail.status_code == 200
+        assert detail.headers["Cache-Control"] == "no-store"
+        assert INJECTION_PROMPT not in detail.text
+        body = detail.json()["event"]
+        assert body["response_status"] == "403"
+        assert body["terminal_stage"] == "pre_llm"
+        assert body["detector"] == "prompt_filter"
+        assert body["policy_version"]
+        assert any(stage["status"] == "blocked" for stage in body["stages"])
 
 
 @pytest.mark.asyncio

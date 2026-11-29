@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,6 +13,13 @@ from ..schemas.context import GatewayContext
 from .redis_client import RedisPool
 
 logger = logging.getLogger("gateway.audit")
+AUDIT_CODE = re.compile(r"[a-z][a-z0-9_:-]{0,95}", re.ASCII)
+DETAIL_LIMIT = 24
+
+
+def _code(value: str | None) -> str:
+    """Keep diagnostic codes; omit free text and unbounded values."""
+    return value if value and AUDIT_CODE.fullmatch(value) else ""
 
 
 class AuditLogger:
@@ -36,10 +44,49 @@ class AuditLogger:
     def build_event(self, ctx: GatewayContext) -> dict[str, str]:
         modules = sorted(
             {
-                decision.module
+                code
                 for decision in ctx.decisions
-                if decision.module and decision.action != "allow"
+                if decision.action != "allow" and (code := _code(decision.module))
             }
+        )
+        decisions = [
+            {
+                "module": _code(decision.module),
+                "action": decision.action,
+                "reason": _code(decision.reason),
+                "rule_id": _code(decision.rule_id),
+            }
+            for decision in ctx.decisions
+            if decision.action != "allow"
+        ][-DETAIL_LIMIT:]
+        stages = [
+            {
+                "stage": _code(timing.stage),
+                "status": timing.status,
+                "duration_ms": round(timing.duration_ms, 3),
+            }
+            for timing in ctx.timings[-DETAIL_LIMIT:]
+        ]
+        terminal_action = next(
+            (
+                item
+                for item in reversed(decisions)
+                if item["action"] in {"block", "rate_limit"}
+            ),
+            None,
+        )
+        stage = (
+            next(
+                (
+                    item["stage"]
+                    for item in reversed(stages)
+                    if item["stage"] != "total"
+                    and item["status"] in {"blocked", "error", "timeout"}
+                ),
+                "",
+            )
+            if (ctx.response_status or 0) >= 400
+            else ""
         )
         prompt_hash = hashlib.sha256(
             (ctx.extracted_text or "").encode("utf-8")
@@ -54,6 +101,17 @@ class AuditLogger:
             "overhead_ms": f"{max(0.0, ctx.overhead_ms):.3f}",
             "cache_hit": "true" if ctx.cache_hit else "false",
             "prompt_sha256": prompt_hash,
+            "response_status": ""
+            if ctx.response_status is None
+            else str(ctx.response_status),
+            "policy_profile": ctx.policy.profile_id,
+            "policy_version": str(ctx.policy.version),
+            "terminal_stage": stage,
+            "detector": terminal_action["module"] if terminal_action else "",
+            "reason": terminal_action["reason"] if terminal_action else "",
+            "rule_id": terminal_action["rule_id"] if terminal_action else "",
+            "decisions": json.dumps(decisions, separators=(",", ":")),
+            "stages": json.dumps(stages, separators=(",", ":")),
         }
 
     async def log(self, ctx: GatewayContext) -> None:

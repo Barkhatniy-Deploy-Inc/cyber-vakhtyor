@@ -570,6 +570,7 @@ def test_audit_event_contains_metadata_only():
     ctx.user_group = "security"
     ctx.overhead_ms = 1.5
     ctx.cache_hit = True
+    ctx.response_status = 403
     ctx.add_decision(
         SecurityDecision(module="prompt_filter", action="block", reason="x")
     )
@@ -590,11 +591,23 @@ def test_audit_event_contains_metadata_only():
         "overhead_ms",
         "cache_hit",
         "prompt_sha256",
+        "response_status",
+        "policy_profile",
+        "policy_version",
+        "terminal_stage",
+        "detector",
+        "reason",
+        "rule_id",
+        "decisions",
+        "stages",
     }
     assert event["request_id"] == "req_test"
     assert event["user_id"] == "alice"
     assert event["user_group"] == "security"
     assert event["action"] == "blocked"
+    assert event["response_status"] == "403"
+    assert event["detector"] == "prompt_filter"
+    assert event["reason"] == "x"
     assert json.loads(event["modules_triggered"]) == [
         "pii_masking",
         "prompt_filter",
