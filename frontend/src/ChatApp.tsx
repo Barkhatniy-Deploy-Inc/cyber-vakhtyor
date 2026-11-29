@@ -6,8 +6,9 @@ type UserMessage = {
   role: "user";
   content: string;
   attachments: { name: string; text: string }[];
+  id: string;
 };
-type AssistantMessage = { role: "assistant"; content: string; mock: boolean };
+type AssistantMessage = { role: "assistant"; content: string; mock: boolean; id: string };
 type Message = UserMessage | AssistantMessage;
 
 const prompts: { name: string; icon: IconName; draft: string; attach?: boolean }[] = [
@@ -21,7 +22,10 @@ const maxFiles = 3;
 const maxFileBytes = 8 * 1024;
 const emoji = ["😊", "✨", "🐱", "💜", "👍"];
 
-async function requestReply(messages: Message[], apiKey?: string): Promise<AssistantMessage> {
+async function requestReply(messages: Message[], apiKey?: string): Promise<{
+  message: AssistantMessage;
+  securityStatus: string;
+}> {
   const payload = messages.map((message) => {
     const { role, content } = message;
     if (role === "assistant" || !message.attachments.length) return { role, content };
@@ -48,7 +52,21 @@ async function requestReply(messages: Message[], apiKey?: string): Promise<Assis
   if (typeof content !== "string" || !content.trim()) {
     throw new Error("Gateway не вернул ответ.");
   }
-  return { role: "assistant", content, mock: data.system_fingerprint === "mock" };
+  const securityAction = response.headers.get("x-security-action");
+  const securityStatus = securityAction === "masked"
+    ? "Данные ответа замаскированы шлюзом безопасности."
+    : securityAction === "allow"
+      ? "Запрос проверен шлюзом безопасности."
+      : "Ответ получен через шлюз безопасности.";
+  return {
+    message: {
+      role: "assistant",
+      content,
+      mock: data.system_fingerprint === "mock",
+      id: typeof data.id === "string" ? data.id : crypto.randomUUID(),
+    },
+    securityStatus,
+  };
 }
 
 function fileSize(bytes: number) {
@@ -68,6 +86,7 @@ export function ChatApp({ apiKey, pickerRef, composerRef, onAuthRequired }: Chat
   const [files, setFiles] = useState<File[]>([]);
   const [pending, setPending] = useState<UserMessage | null>(null);
   const [error, setError] = useState("");
+  const [securityStatus, setSecurityStatus] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
   const localComposer = useRef<HTMLInputElement>(null);
   const localPicker = useRef<HTMLInputElement>(null);
@@ -122,6 +141,7 @@ export function ChatApp({ apiKey, pickerRef, composerRef, onAuthRequired }: Chat
       role: "user",
       content,
       attachments: files.map(({ name }) => ({ name, text: "" })),
+      id: crypto.randomUUID(),
     };
     setPending(draft);
     setInput("");
@@ -137,9 +157,10 @@ export function ChatApp({ apiKey, pickerRef, composerRef, onAuthRequired }: Chat
         }
       }));
       const next: Message[] = [...messages, { ...draft, attachments }];
-      const reply = await requestReply(next, apiKey);
-      setMessages([...next, reply]);
+      const result = await requestReply(next, apiKey);
+      setMessages([...next, result.message]);
       setFiles([]);
+      setSecurityStatus(result.securityStatus);
     } catch (caught) {
       setInput(content);
       setError(caught instanceof Error ? caught.message : "Не удалось отправить сообщение.");
@@ -173,8 +194,8 @@ export function ChatApp({ apiKey, pickerRef, composerRef, onAuthRequired }: Chat
         </div>
       ) : (
         <section className="transcript" ref={transcript} role="log" aria-label="Переписка">
-          {visibleMessages.map((message, index) => (
-            <div key={index} className={`message ${message.role}`}>
+          {visibleMessages.map((message) => (
+            <div key={message.id} className={`message ${message.role}`}>
               <div className="message-author">
                 <strong>{message.role === "user" ? "Вы" : "Nyan.chat"}</strong>
                 {message.role === "assistant" && message.mock && <span className="demo-badge">Демо-ответ</span>}
@@ -197,6 +218,7 @@ export function ChatApp({ apiKey, pickerRef, composerRef, onAuthRequired }: Chat
       )}
       <form className="composer" onSubmit={submit}>
         {error && <p className="error" role="alert">{error}</p>}
+        {securityStatus && !error && <p className="security-status" role="status">{securityStatus}</p>}
         {files.length > 0 && (
           <ul className="attachments" aria-label="Прикреплённые файлы">
             {files.map(({ name, size }) => (
