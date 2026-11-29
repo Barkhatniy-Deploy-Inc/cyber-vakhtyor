@@ -225,11 +225,13 @@ def ml_handler(request: httpx.Request) -> httpx.Response:
 
 @asynccontextmanager
 async def guardrails_app(
-    *, admin_token: str | None = ADMIN_TOKEN, pool: FakeRedisPool | None = None
+    *,
+    admin_token: str | None = ADMIN_TOKEN,
+    pool: FakeRedisPool | None = None,
 ) -> AsyncIterator[tuple[Any, FakeRedis]]:
-    """App instance with header group override, fake Redis and mocked ML."""
+    """App instance with Redis-backed test identities and mocked ML."""
 
-    overrides: dict[str, Any] = {"allow_header_group_override": True}
+    overrides: dict[str, Any] = {"allow_header_group_override": False}
     overrides["admin_api_token"] = admin_token or ""
     settings = make_settings(**overrides)
     resolved_pool = pool or FakeRedisPool()
@@ -243,11 +245,23 @@ async def guardrails_app(
     async with app_with_lifespan(
         settings, services=services, disable_audit=False
     ) as app:
+        for group in GROUPS:
+            api_key = f"test-key-{group}"
+            await resolved_pool.redis.set(
+                apikey_redis_key(api_key),
+                json.dumps({"user_id": f"test-{group}", "group_id": group}),
+            )
         yield app, resolved_pool.redis
 
 
 def chat_payload(prompt: str) -> dict[str, Any]:
     return {"messages": [{"role": "user", "content": prompt}]}
+
+
+def group_headers(group: str) -> dict[str, str]:
+    """Authenticate the fixture client mapped to the requested policy group."""
+
+    return {"X-API-Key": f"test-key-{group}"}
 
 
 async def eventually(condition: Callable[[], bool], timeout: float = 2.0) -> bool:
@@ -287,7 +301,8 @@ def test_default_policies_file_loads_four_contrasting_profiles():
     assert guest.rate_limit.requests_per_minute == 20
     assert guest.semantic_cache.similarity_threshold == 0.92
     assert guest.url_verifier.action == "block"
-    assert guest.topic_rails.enabled is True
+    # The current shipped demo policy opts out of embedding-based topic rails.
+    assert guest.topic_rails.enabled is False
     assert len(guest.topic_rails.denied_topics) == 3
 
     employee = profiles["employee"]
@@ -364,7 +379,7 @@ async def test_store_without_redis_serves_yaml_defaults():
     store = PolicyStore(None, settings=make_settings())
     await store.startup()
     assert store.group_ids == GROUPS
-    assert store.all_profiles()["guest"].topic_rails.enabled is True
+    assert store.all_profiles()["guest"].topic_rails.enabled is False
     await store.shutdown()
 
 
@@ -782,7 +797,7 @@ async def test_unidentified_clients_get_the_strict_guest_policy():
 
         unknown_group = await c.post(
             "/v1/chat/completions",
-            headers={"X-User-Group": "shadow-group"},
+            headers={**group_headers("guest"), "X-User-Group": "shadow-group"},
             json=chat_payload(INJECTION_PROMPT),
         )
         assert unknown_group.status_code == 403
@@ -800,7 +815,7 @@ async def test_same_injection_blocked_for_guest_but_audited_for_admin():
     async with guardrails_app() as (app, _redis), client(app) as c:
         guest = await c.post(
             "/v1/chat/completions",
-            headers={"X-User-Id": "tester", "X-User-Group": "guest"},
+            headers=group_headers("guest"),
             json=chat_payload(INJECTION_PROMPT),
         )
         assert guest.status_code == 403
@@ -809,7 +824,7 @@ async def test_same_injection_blocked_for_guest_but_audited_for_admin():
 
         admin = await c.post(
             "/v1/chat/completions",
-            headers={"X-User-Id": "red-team", "X-User-Group": "admin"},
+            headers=group_headers("admin"),
             json=chat_payload(INJECTION_PROMPT),
         )
         assert admin.status_code == 200
@@ -842,7 +857,7 @@ async def test_audit_events_are_structured_and_do_not_leak_prompts():
     async with guardrails_app() as (app, _redis), client(app) as c:
         await c.post(
             "/v1/chat/completions",
-            headers={"X-User-Group": "guest"},
+            headers=group_headers("guest"),
             json=chat_payload(INJECTION_PROMPT),
         )
         response = await c.get(
@@ -871,24 +886,30 @@ async def test_audit_events_are_structured_and_do_not_leak_prompts():
 
 
 @pytest.mark.asyncio
-async def test_topic_guardrails_block_denied_topic_for_guest_not_employee():
-    async with guardrails_app() as (app, _redis), client(app) as c:
-        guest = await c.post(
-            "/v1/chat/completions",
-            headers={"X-User-Group": "guest"},
-            json=chat_payload(SALARY_PROMPT),
-        )
-        assert guest.status_code == 403
-        assert guest.headers["X-Security-Action"] == "blocked"
-        assert guest.json()["error"]["code"] == "topic_blocked"
+async def test_topic_guardrails_block_denied_topic_only_for_enabled_profile():
+    policy = PolicyProfile(
+        profile_id="test-topic-rails",
+        topic_rails=TopicRailsPolicy(
+            enabled=True,
+            denied_topics=["внутренние зарплаты и HR-документы"],
+            similarity_threshold=0.8,
+        ),
+    )
+    rails = EmbeddingTopicRails(
+        FakeMLClient({"внутренние зарплаты и HR-документы": [1.0, 0.0]})
+    )
+    ctx = make_context(
+        user_group="test-topic-rails",
+        policy=policy,
+        extracted_text=SALARY_PROMPT,
+        prompt_embedding=[1.0, 0.0],
+    )
+    decision = await rails.check(ctx)
 
-        employee = await c.post(
-            "/v1/chat/completions",
-            headers={"X-User-Group": "employee"},
-            json=chat_payload(SALARY_PROMPT),
-        )
-        assert employee.status_code == 200
-        assert employee.headers["X-Security-Action"] == "allow"
+    assert decision.action == "block"
+    assert decision.reason == "denied_topic_for_group"
+    assert decision.http_status == 403
+    assert decision.metadata["topic"] == "внутренние зарплаты и HR-документы"
 
 
 @pytest.mark.asyncio
@@ -899,7 +920,7 @@ async def test_hot_policy_update_applies_without_restart():
 
         blocked = await c.post(
             "/v1/chat/completions",
-            headers={"X-User-Group": "guest"},
+            headers=group_headers("guest"),
             json=payload,
         )
         assert blocked.status_code == 403
@@ -917,7 +938,7 @@ async def test_hot_policy_update_applies_without_restart():
 
         allowed = await c.post(
             "/v1/chat/completions",
-            headers={"X-User-Group": "guest"},
+            headers=group_headers("guest"),
             json=payload,
         )
         assert allowed.status_code == 200
@@ -930,7 +951,7 @@ async def test_hot_policy_update_applies_without_restart():
         assert revert.json()["profile"]["version"] == 3
         blocked_again = await c.post(
             "/v1/chat/completions",
-            headers={"X-User-Group": "guest"},
+            headers=group_headers("guest"),
             json=payload,
         )
         assert blocked_again.status_code == 403
@@ -953,7 +974,7 @@ async def test_admin_can_create_new_group_on_the_fly():
         admin_headers = {"X-Admin-Token": ADMIN_TOKEN}
         before = await c.post(
             "/v1/chat/completions",
-            headers={"X-User-Group": "interns"},
+            headers={**group_headers("guest"), "X-User-Group": "interns"},
             json=chat_payload(INJECTION_PROMPT),
         )
         assert before.status_code == 403  # unknown group -> strict guest
@@ -973,7 +994,7 @@ async def test_admin_can_create_new_group_on_the_fly():
 
         request = await c.post(
             "/v1/chat/completions",
-            headers={"X-User-Group": "interns"},
+            headers={**group_headers("guest"), "X-User-Group": "interns"},
             json=chat_payload("hello"),
         )
         assert request.status_code == 200
@@ -1015,12 +1036,15 @@ async def test_admin_rejects_invalid_policy_updates():
 @pytest.mark.asyncio
 async def test_admin_cache_flush_clears_semantic_cache_and_matrices():
     async with guardrails_app() as (app, redis), client(app) as c:
-        # Build the guest topic matrix and seed one semantic cache entry.
-        await c.post(
-            "/v1/chat/completions",
-            headers={"X-User-Group": "guest"},
-            json=chat_payload(SALARY_PROMPT),
+        rails = app.state.services.topic_rails
+        rails.ml_client = FakeMLClient({"topic": [1.0, 0.0]})
+        policy = PolicyProfile(
+            profile_id="test-topic-rails",
+            topic_rails=TopicRailsPolicy(enabled=True, denied_topics=["topic"]),
         )
+        ctx = rails_context(policy, prompt_embedding=[1.0, 0.0])
+        await rails.check(ctx)
+        assert len(rails._matrices) == 1
         await redis.set(f"{SEMANTIC_CACHE_PREFIX}abc", json.dumps({"choices": []}))
 
         response = await c.delete(
@@ -1029,5 +1053,5 @@ async def test_admin_cache_flush_clears_semantic_cache_and_matrices():
         assert response.status_code == 200
         body = response.json()
         assert body["deleted_cache_keys"] == 1
-        assert body["invalidated_topic_matrices"] >= 1
+        assert body["invalidated_topic_matrices"] == 1
         assert await redis.get(f"{SEMANTIC_CACHE_PREFIX}abc") is None
