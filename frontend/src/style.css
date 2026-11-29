@@ -315,6 +315,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .field input
 .attachment .icon-button svg { width: 14px; height: 14px; }
 
 .error { margin: 0 0 9px; padding: 8px 11px; border: 1px solid light-dark(#ebc8c8, #72454b); border-radius: 8px; background: light-dark(#fff5f5, #382329); color: light-dark(#8c3030, #ffd0ce); font-size: 14px; overflow-wrap: anywhere; }
+.security-status { margin: 0 0 9px; color: light-dark(#276749, #9fe0bc); font-size: 13px; }
 .emoji-control { position: relative; flex: none; }
 .emoji-picker {
   position: absolute;
