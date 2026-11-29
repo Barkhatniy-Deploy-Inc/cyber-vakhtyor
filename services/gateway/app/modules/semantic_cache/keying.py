@@ -1,9 +1,10 @@
 """Cache-key isolation and cacheability rules for the semantic cache (stage 5).
 
-The namespace collapses every context that changes the meaning of a cached
-answer into one hash: model, user group, system prompt, and multi-turn
-history. Two requests can share a cache entry only when all four match, which
-prevents cross-user and cross-tenant leakage (OWASP LLM02).
+The namespace collapses every context that changes the meaning or
+authorization scope of a cached answer into one hash: model, stable user
+identity, user group, system prompt, and multi-turn history. Two requests
+can share a cache entry only when all five match, which prevents
+cross-user and cross-tenant leakage (OWASP LLM02).
 
 Cacheability rules additionally refuse to serve or store entries when the
 client opted out (``Cache-Control: no-cache``), when sampling makes answers
@@ -95,13 +96,17 @@ def history_hash(ctx: GatewayContext) -> str:
 def build_namespace(ctx: GatewayContext) -> str:
     """Return the isolated cache namespace for one request context.
 
-    ``namespace = sha256(model:user_group:system_hash:history_hash)[:24]`` —
-    callers must not derive Redis keys from raw user-controllable strings.
+    ``namespace = sha256(model:user_id:user_group:system_hash:history_hash)[:24]``.
+    User and group values are hashed as part of the namespace; callers must not
+    derive Redis keys from raw user-controllable strings.
     """
 
     model = ctx.request.model or "default"
+    user_id = ctx.user_id or "anonymous"
     group = ctx.user_group or "default"
-    return _sha256(f"{model}:{group}:{system_hash(ctx)}:{history_hash(ctx)}")[:24]
+    return _sha256(f"{model}:{user_id}:{group}:{system_hash(ctx)}:{history_hash(ctx)}")[
+        :24
+    ]
 
 
 def has_bypass_cache_control(ctx: GatewayContext) -> bool:
