@@ -276,17 +276,20 @@ ML endpoints доступны из сети Compose по `http://ml-inference:80
 ### Локальный DeBERTa для prompt injection
 
 По умолчанию `PROMPT_INJECTION_MODE=mock`; модель не скачивается автоматически,
-обычному `docker compose up` каталог модели не нужен. Для реального CPU-инференса
-вручную скачайте закреплённую ревизию (~750 МБ, Python 3 на хосте):
+обычному `docker compose up` каталог модели не нужен. Для реального DeBERTa
+CPU-инференса вручную скачайте закреплённую ревизию (~750 МБ, Python 3 на хосте):
 
 ```bash
 python3 scripts/download_deberta.py
 ```
 
 Скрипт проверяет размеры и SHA-256 и сохраняет файлы в
-`models/deberta-v3-base-prompt-injection-v2/onnx/`. Для реального запуска из
-корня проекта используйте отдельный override через stdin; bind доступен только
-для чтения и требует уже существующего каталога:
+`models/deberta-v3-base-prompt-injection-v2/onnx/`. Для совместного реального
+DeBERTa + E5 запускайте `make real-up` только после подготовки обоих каталогов.
+`models/multilingual-e5-small/` должен содержать совместимые ONNX model и
+tokenizer files; E5 веса этим скриптом не скачиваются и не входят в Git/image.
+Bind mounts read-only и требуют уже существующих каталогов. Для DeBERTa-only
+можно использовать отдельный override:
 
 ```bash
 PROMPT_INJECTION_MODE=real PROMPT_FILTER_TIMEOUT_SECONDS=3 \
@@ -326,14 +329,14 @@ mock embeddings (и других mock-компонентов).
 Это экспериментальный детектор, а не гарантия защиты.
 
 `MODEL_NAME` и `MODEL_PATH` зарезервированы, но не выбирают и не загружают модель.
-Настоящего embedding provider нет.
-`EmbeddingProvider` — лишь интерфейс для будущей реализации; `POST /v1/embeddings` возвращает фиксированный
-mock. Для реальной модели потребуется отдельно реализовать провайдер, задать
-модель и её веса, зависимости и необходимые ресурсы; простое изменение `.env`
-не включает инференс. `ML_INFERENCE_MODE=onnx` включает отдельную проверку
+Для embeddings реализован multilingual-e5-small ONNX CPU provider; обычный mock
+режим остаётся default. `POST /v1/embeddings` использует его только при
+`EMBEDDING_MODE=onnx` и наличии model/tokenizer files. Простого изменения `.env`
+без файлов недостаточно. `ML_INFERENCE_MODE=onnx` включает отдельную проверку
 синтетического арифметического графа на CPU: `/v1/onnx/check` должен вернуть
-`[2.0, 4.0, 6.0]`. Это не модель безопасности; embedding остаётся mock, а
-детектор настраивается отдельно. При ошибке модели ONNX readiness возвращает 503 без перехода на mock.
+`[2.0, 4.0, 6.0]`. Это не модель безопасности; synthetic check не оценивает
+качество E5 или DeBERTa. Ошибка явно включённой модели не должна незаметно
+переключать real mode на mock.
 Фикстура не входит в образ. При обычном запуске с `ML_INFERENCE_MODE=onnx`
 без runtime mount путь `/app/synthetic.onnx` отсутствует, и ML `/ready` и
 `/v1/onnx/check` возвращают 503; gateway `/ready` тоже будет не готов. Docker
