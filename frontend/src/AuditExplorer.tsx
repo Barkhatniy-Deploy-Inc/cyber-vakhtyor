@@ -128,7 +128,8 @@ export function AuditExplorer({ audit, token, onAuthError }: { audit: Audit; tok
   const [page, setPage] = useState(0);
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>({ key: "timestamp", descending: true });
   const [selected, setSelected] = useState<AuditEvent | null>(null);
-  const groups = [...new Set(audit.events.flatMap(({ user_group }) => user_group ? [user_group] : []))].sort();
+  const groups = [...new Set(audit.events.flatMap(({ user_group }) => user_group ? [user_group] : []))]
+    .sort((left, right) => left.localeCompare(right, "ru", { numeric: true }));
   const filtered = audit.events.filter((event) => passingFilters(event, filters)).sort(
     (left, right) => (sort.descending ? -1 : 1) * compare(left, right, sort.key)
   );
@@ -181,7 +182,7 @@ export function AuditExplorer({ audit, token, onAuthError }: { audit: Audit; tok
       </div>
       {!rows.length ? <p>{audit.events.length ? "По этим фильтрам событий нет." : "Событий пока нет."}</p> : (
         <>
-          <div className="audit-scroll" role="region" aria-label="Таблица аудита" tabIndex={0}>
+          <div className="audit-scroll" role="region" aria-label="Таблица аудита">
             <table>
               <thead><tr>
                 {columns.map(([key, label]) => (

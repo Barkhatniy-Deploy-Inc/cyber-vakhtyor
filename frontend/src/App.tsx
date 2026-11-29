@@ -58,7 +58,7 @@ function AccessForm({ type, onSubmit, onCancel, error: notice }: {
       <p>{admin ? "Административный доступ подтверждает Gateway." : "Введите API-ключ, выданный администратором Gateway."}</p>
       <label className="field">
         {admin ? "Админ-токен" : "API-ключ"}
-        <input type="password" autoFocus autoComplete="off" spellCheck={false} required
+        <input type="password" autoComplete="off" spellCheck={false} required
           maxLength={admin ? undefined : 512} value={credential} readOnly={busy}
           onChange={(event) => setCredential(event.target.value)} />
       </label>
