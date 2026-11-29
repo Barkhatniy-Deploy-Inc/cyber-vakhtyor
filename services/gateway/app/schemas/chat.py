@@ -17,7 +17,19 @@ class ChatMessage(BaseModel):
     role: str
     content: str | list[dict[str, Any]] | None = None
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(
+        extra="allow",
+        json_schema_extra={
+            "examples": [
+                {
+                    "model": "mock",
+                    "messages": [
+                        {"role": "user", "content": "Explain what Docker Compose does"}
+                    ],
+                }
+            ]
+        },
+    )
 
 
 class ChatCompletionRequest(BaseModel):
